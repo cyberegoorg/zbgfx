@@ -226,6 +226,16 @@ namespace bgfx { namespace mtl
 		return MTL::RenderPassDescriptor::alloc()->init();
 	}
 
+	inline MTL::ComputePassDescriptor* newComputePassDescriptor()
+	{
+		return MTL::ComputePassDescriptor::alloc()->init();
+	}
+
+	inline MTL::BlitPassDescriptor* newBlitPassDescriptor()
+	{
+		return MTL::BlitPassDescriptor::alloc()->init();
+	}
+
 	inline MTL::VertexDescriptor* newVertexDescriptor()
 	{
 		return MTL::VertexDescriptor::alloc()->init();
@@ -580,7 +590,7 @@ namespace bgfx { namespace mtl
 			, m_backBufferStencil()
 			, m_colorFormat(TextureFormat::Count)
 			, m_borrowedDepth(false)
-			, m_hdr10(false)
+			, m_colorSpace(ColorSpace::Count)
 			, m_transparent(false)
 		{
 		}
@@ -592,6 +602,7 @@ namespace bgfx { namespace mtl
 		void releaseBackBuffer();
 
 		void releaseTransparent();
+		void releaseColorSpace();
 
 		uint32_t resize(const SwapChain& _desc);
 
@@ -610,7 +621,7 @@ namespace bgfx { namespace mtl
 		void* m_nwh;
 		TextureFormat::Enum m_colorFormat;
 		bool m_borrowedDepth;
-		bool m_hdr10;
+		ColorSpace::Enum m_colorSpace;
 		bool m_transparent;
 	};
 
@@ -652,6 +663,7 @@ namespace bgfx { namespace mtl
 	{
 		CommandQueueMtl()
 			: m_commandQueue(NULL)
+			, m_externalQueue(false)
 			, m_activeCommandBuffer(NULL)
 			, m_maxFrameLatency(BGFX_CONFIG_MAX_FRAME_LATENCY)
 			, m_submittedFrames(0)
@@ -674,6 +686,7 @@ namespace bgfx { namespace mtl
 		bx::Semaphore m_framesSemaphore;
 
 		MTL::CommandQueue*  m_commandQueue;
+		bool                m_externalQueue;
 		MTL::CommandBuffer* m_activeCommandBuffer;
 
 		uint32_t m_maxFrameLatency;
@@ -712,6 +725,8 @@ namespace bgfx { namespace mtl
 
 		void beginFrame(uint32_t _frameNum);
 		void attach(MTL::RenderPassDescriptor* _renderPassDescriptor);
+		void attach(MTL::ComputePassDescriptor* _computePassDescriptor);
+		void attach(MTL::BlitPassDescriptor* _blitPassDescriptor);
 		void resolve(uint32_t _samplingIdx);
 
 		struct Result

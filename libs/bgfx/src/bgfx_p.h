@@ -609,6 +609,19 @@ namespace bgfx
 				;
 		}
 
+		bool contains(const Rect& _other) const
+		{
+			return false
+				|| _other.isZeroArea()
+				|| (true
+				&&  m_x <= _other.m_x
+				&&  m_y <= _other.m_y
+				&&  m_x + m_width  >= _other.m_x + _other.m_width
+				&&  m_y + m_height >= _other.m_y + _other.m_height
+				   )
+				;
+		}
+
 		void set(int16_t _x, int16_t _y, uint16_t _width, uint16_t _height)
 		{
 			m_x      = _x;
@@ -632,6 +645,25 @@ namespace bgfx
 		void intersect(const Rect& _a)
 		{
 			setIntersect(*this, _a);
+		}
+
+		void expand(const Rect& _a)
+		{
+			if (isZeroArea() )
+			{
+				*this = _a;
+			}
+			else if (!_a.isZeroArea() )
+			{
+				const int32_t sx = bx::min<int32_t>(m_x, _a.m_x);
+				const int32_t sy = bx::min<int32_t>(m_y, _a.m_y);
+				const int32_t ex = bx::max<int32_t>(m_x + m_width,  _a.m_x + _a.m_width );
+				const int32_t ey = bx::max<int32_t>(m_y + m_height, _a.m_y + _a.m_height);
+				m_x      = int16_t(sx);
+				m_y      = int16_t(sy);
+				m_width  = uint16_t(ex - sx);
+				m_height = uint16_t(ey - sy);
+			}
 		}
 
 		int16_t  m_x;
@@ -685,9 +717,59 @@ namespace bgfx
 	void imageDecodeToBgra8(void* _dst, const void* _src, uint32_t _width, uint32_t _height, uint32_t _depth, uint32_t _dstPitch, uint32_t _dstSlicePitch, bimg::TextureFormat::Enum _srcFormat);
 	void imageDecodeToRgba8(void* _dst, const void* _src, uint32_t _width, uint32_t _height, uint32_t _depth, uint32_t _dstPitch, uint32_t _dstSlicePitch, bimg::TextureFormat::Enum _srcFormat);
 	const char* getName(TextureFormat::Enum _fmt);
+	const char* getName(ColorSpace::Enum _colorSpace);
 	const char* getName(UniformHandle _handle);
 	const char* getName(ShaderHandle _handle);
 	const char* getName(Topology::Enum _topology);
+
+	inline ColorSpace::Enum getColorSpace(const SwapChain& _desc)
+	{
+		if (ColorSpace::Count > _desc.colorSpace)
+		{
+			return _desc.colorSpace;
+		}
+
+		if (0 != (_desc.flags & BGFX_SWAP_CHAIN_HDR10) )
+		{
+			return TextureFormat::RGB10A2 == _desc.formatColor ? ColorSpace::Bt2100Pq
+				:  TextureFormat::RGBA16F == _desc.formatColor ? ColorSpace::ScRgb
+				:                                                ColorSpace::Count
+				;
+		}
+
+		return ColorSpace::Count;
+	}
+
+	inline bool operator==(const SwapChain& _lhs, const SwapChain& _rhs)
+	{
+		return true
+			&& _lhs.nwh                == _rhs.nwh
+			&& _lhs.ndt                == _rhs.ndt
+			&& _lhs.width              == _rhs.width
+			&& _lhs.height             == _rhs.height
+			&& _lhs.flags              == _rhs.flags
+			&& _lhs.formatColor        == _rhs.formatColor
+			&& _lhs.colorSpace         == _rhs.colorSpace
+			&& _lhs.formatDepthStencil == _rhs.formatDepthStencil
+			&& _lhs.depth.idx          == _rhs.depth.idx
+			&& _lhs.numBackBuffers     == _rhs.numBackBuffers
+			&& _lhs.maxFrameLatency    == _rhs.maxFrameLatency
+			;
+	}
+
+	inline bool operator!=(const SwapChain& _lhs, const SwapChain& _rhs)
+	{
+		return !(_lhs == _rhs);
+	}
+
+	inline bool isHdr(ColorSpace::Enum _colorSpace)
+	{
+		return false
+			|| ColorSpace::ScRgb     == _colorSpace
+			|| ColorSpace::Bt2100Pq  == _colorSpace
+			|| ColorSpace::Bt2100Hlg == _colorSpace
+			;
+	}
 
 	const struct UniformRef& getUniformRef(UniformHandle _handle);
 
@@ -1074,6 +1156,28 @@ namespace bgfx
 	};
 
 	extern DepthResolve* g_depthResolve;
+
+	///
+	struct ColorResolve
+	{
+		void init();
+		void shutdown();
+
+		ProgramHandle m_program = BGFX_INVALID_HANDLE;
+	};
+
+	extern ColorResolve* g_colorResolve;
+
+	///
+	struct DepthUpload
+	{
+		void init();
+		void shutdown();
+
+		ProgramHandle m_program = BGFX_INVALID_HANDLE;
+	};
+
+	extern DepthUpload* g_depthUpload;
 
 	///
 	struct VideoDecode
@@ -4226,6 +4330,7 @@ namespace bgfx
 			, m_flush(false)
 			, m_needBindDedup(false)
 			, m_numUsedViews(0)
+			, m_numUsedViewStats(0)
 			, m_peakViews(0)
 		{
 			m_numRenderItems = 0;
@@ -4470,21 +4575,38 @@ namespace bgfx
 			m_frameNum = frameNum;
 			m_latencyFrameId = 0;
 
-			m_numUsedViews = 0;
+			resetUsedViews();
+		}
+
+		void resetUsedViews()
+		{
+			m_numUsedViews     = 0;
+			m_numUsedViewStats = 0;
 			bx::memSet(m_viewUsed, 0, sizeof(m_viewUsed) );
 		}
 
-		void collectUsedViews()
+		void collectUsedViews(const uint64_t _used[ViewStatsType::Count][kViewUsedWords])
 		{
-			uint16_t num = 0;
+			uint16_t num      = 0;
+			uint16_t numStats = 0;
 
 			for (uint32_t ww = 0; ww < kViewUsedWords; ++ww)
 			{
+				uint64_t used = 0;
+
+				for (uint32_t type = 0; type < ViewStatsType::Count; ++type)
+				{
+					used     |= _used[type][ww];
+					numStats += uint16_t(bx::countBits(_used[type][ww]) );
+				}
+
+				m_viewUsed[ww]       = used;
 				m_viewUsedOffset[ww] = num;
-				num += uint16_t(bx::countBits(m_viewUsed[ww]) );
+				num += uint16_t(bx::countBits(used) );
 			}
 
-			m_numUsedViews = num;
+			m_numUsedViews     = num;
+			m_numUsedViewStats = numStats;
 		}
 
 		void finish()
@@ -4632,6 +4754,7 @@ namespace bgfx
 		uint64_t m_viewUsed[kViewUsedWords];
 		uint16_t m_viewUsedOffset[kViewUsedWords];
 		uint16_t m_numUsedViews;
+		uint16_t m_numUsedViewStats;
 		uint32_t m_peakViews;
 	};
 
@@ -4706,9 +4829,9 @@ namespace bgfx
 			bx::memSet(m_viewUsed, 0, sizeof(m_viewUsed) );
 		}
 
-		BX_FORCE_INLINE void markViewUsed(ViewId _id)
+		BX_FORCE_INLINE void markViewUsed(ViewId _id, ViewStatsType::Enum _type)
 		{
-			m_viewUsed[uint32_t(_id) >> 6] |= uint64_t(1) << (_id & 0x3f);
+			m_viewUsed[_type][uint32_t(_id) >> 6] |= uint64_t(1) << (_id & 0x3f);
 		}
 
 		void end(bool _finalize)
@@ -5307,7 +5430,7 @@ namespace bgfx
 		int64_t m_cpuTimeBegin;
 		int64_t m_cpuTimeEnd;
 
-		uint64_t m_viewUsed[kViewUsedWords];
+		uint64_t m_viewUsed[ViewStatsType::Count][kViewUsedWords];
 	};
 
 	struct VertexLayoutRef
@@ -6085,6 +6208,7 @@ namespace bgfx
 					);
 
 				swapChain.flags  = checkSwapChainFlags(swapChain.flags & kSwapChainFlagMask);
+				swapChain.colorSpace = checkSwapChainColorSpace(swapChain.colorSpace);
 				swapChain.width  = bx::clamp(swapChain.width,  1u, g_caps.limits.maxTextureSize);
 				swapChain.height = bx::clamp(swapChain.height, 1u, g_caps.limits.maxTextureSize);
 			}
@@ -7465,6 +7589,20 @@ namespace bgfx
 			sr.m_numSamplers = 0;
 			sr.m_hasNumWorkGroups = false;
 
+			if (isShaderType(magic, 'F')
+			&&  0 != (kFragDataValid & hashOut) )
+			{
+				const uint32_t numFragData = bx::findLastSet(getFragDataMask(hashOut) );
+				BX_UNUSED(numFragData);
+
+				BX_WARN(numFragData <= g_caps.limits.maxFBAttachments
+					, "Fragment shader %d writes gl_FragData[%d], but renderer supports %d color attachment(s)."
+					, handle.idx
+					, numFragData-1
+					, g_caps.limits.maxFBAttachments
+					);
+			}
+
 			UniformHandle* uniforms = (UniformHandle*)BX_STACK_ALLOC(count*sizeof(UniformHandle) );
 
 			for (uint32_t ii = 0; ii < count; ++ii)
@@ -7977,8 +8115,13 @@ namespace bgfx
 			const TextureRef& ref = m_textureRef[_handle.idx];
 			BX_ASSERT(ref.isReadBack(), "Can't read from texture which was not created with BGFX_TEXTURE_READ_BACK.");
 			BX_ASSERT(_mip < ref.m_numMips, "Invalid mip: %d num mips:", _mip, ref.m_numMips);
-			const uint16_t numLayers = uint16_t(ref.m_numLayers * (ref.m_cubeMap ? 6 : 1) );
-			BX_ASSERT(_layer < numLayers, "Invalid layer: %d num layers: %d", _layer, numLayers);
+			const uint32_t numLayers = ref.m_cubeMap
+				? 6 * ref.m_numLayers
+				: ref.m_numLayers > 1
+				? ref.m_numLayers
+				: bx::max<uint32_t>(1, ref.m_depth >> _mip)
+				;
+			BX_ASSERT(_layer < numLayers, "Invalid layer or slice: %d num layers or slices: %d", _layer, numLayers);
 			BX_UNUSED(ref, numLayers);
 
 			CommandBuffer& cmdbuf = getCommandBuffer(CommandBuffer::ReadTexture);
@@ -8419,6 +8562,26 @@ namespace bgfx
 			return flags;
 		}
 
+		static ColorSpace::Enum checkSwapChainColorSpace(ColorSpace::Enum _colorSpace)
+		{
+			BX_ASSERT(ColorSpace::Count >= _colorSpace, "Invalid swap chain color space %d.", _colorSpace);
+
+			const bool supported = true
+				&& ColorSpace::Count > _colorSpace
+				&& g_caps.colorSpace[_colorSpace]
+				;
+
+			BX_WARN(supported || ColorSpace::Count <= _colorSpace
+				, "Swap chain color space %s will be ignored, because it's not in `Caps::colorSpace`."
+				, getName(_colorSpace)
+				);
+
+			return supported
+				? _colorSpace
+				: ColorSpace::Count
+				;
+		}
+
 		static uint32_t checkResetFlags(uint32_t _flags)
 		{
 			const uint32_t maskFlags = ~(0
@@ -8493,6 +8656,7 @@ namespace bgfx
 				FrameBufferRef& fbr = m_frameBufferRef.alloc(handle.idx);
 				fbr.m_swapChain   = _desc;
 				fbr.m_swapChain.flags = checkSwapChainFlags(_desc.flags & kSwapChainFlagMask);
+				fbr.m_swapChain.colorSpace = checkSwapChainColorSpace(_desc.colorSpace);
 				fbr.m_width       = uint16_t(bx::max<uint32_t>(_desc.width,  1) );
 				fbr.m_height      = uint16_t(bx::max<uint32_t>(_desc.height, 1) );
 				fbr.m_window      = true;
@@ -8525,6 +8689,7 @@ namespace bgfx
 
 			fbr.m_swapChain   = _desc;
 			fbr.m_swapChain.flags = checkSwapChainFlags(_desc.flags & kSwapChainFlagMask);
+			fbr.m_swapChain.colorSpace = checkSwapChainColorSpace(_desc.colorSpace);
 			fbr.m_width       = uint16_t(bx::max<uint32_t>(_desc.width,  1) );
 			fbr.m_height      = uint16_t(bx::max<uint32_t>(_desc.height, 1) );
 			fbr.un.m_nwh      = _desc.nwh;
@@ -8944,6 +9109,7 @@ namespace bgfx
 		void freeDynamicBuffers();
 		void freeAllHandles(Frame* _frame);
 		void frameNoRenderWait();
+		void checkFragData();
 		void swap();
 		void collectSubmitViewUsed();
 		void latencySimulationEnd();
@@ -9181,6 +9347,8 @@ namespace bgfx
 		MipGen m_mipGen;
 		BlitFallback m_blitFallback;
 		DepthResolve m_depthResolve;
+		ColorResolve m_colorResolve;
+		DepthUpload m_depthUpload;
 		VideoDecode m_videoDecode;
 
 		RendererContextI* m_renderCtx;

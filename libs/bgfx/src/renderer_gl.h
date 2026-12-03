@@ -942,6 +942,14 @@ typedef double GLdouble;
 #	define GL_SHADER_STORAGE_BUFFER 0x90D2
 #endif // GL_SHADER_STORAGE_BUFFER
 
+#ifndef GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+#	define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS 0x90DB
+#endif // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+
+#ifndef GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+#	define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 0x90DD
+#endif // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+
 #ifndef GL_TEXTURE_SRGB_DECODE_EXT
 #	define GL_TEXTURE_SRGB_DECODE_EXT 0x8A48
 #endif // GL_TEXTURE_SRGB_DECODE_EXT
@@ -1160,6 +1168,10 @@ typedef double GLdouble;
 #ifndef GL_DEPTH_CLAMP
 #	define GL_DEPTH_CLAMP 0x864F
 #endif // GL_DEPTH_CLAMP
+
+#ifndef GL_PROGRAM_POINT_SIZE
+#	define GL_PROGRAM_POINT_SIZE 0x8642
+#endif // GL_PROGRAM_POINT_SIZE
 
 #ifndef GL_TEXTURE_BORDER_COLOR
 #	define GL_TEXTURE_BORDER_COLOR 0x1004
@@ -1589,7 +1601,8 @@ namespace bgfx { namespace gl
 			: m_id(0)
 			, m_type(0)
 			, m_hash(0)
-			, m_numFragOutputs(UINT8_MAX)
+			, m_fragDataMask(UINT8_MAX)
+			, m_pointSize(false)
 		{
 		}
 
@@ -1599,7 +1612,8 @@ namespace bgfx { namespace gl
 		GLuint m_id;
 		GLenum m_type;
 		uint32_t m_hash;
-		uint8_t m_numFragOutputs;
+		uint8_t m_fragDataMask;
+		bool m_pointSize;
 	};
 
 	struct FrameBufferGL
@@ -1612,7 +1626,7 @@ namespace bgfx { namespace gl
 			, m_swapChainMsaa(1)
 			, m_denseIdx(UINT16_MAX)
 			, m_num(0)
-			, m_numDrawBuffers(0)
+			, m_drawBufferMask(0)
 			, m_needPresent(false)
 		{
 			bx::memSet(m_fbo, 0, sizeof(m_fbo) );
@@ -1623,7 +1637,7 @@ namespace bgfx { namespace gl
 		void update(const SwapChain& _desc);
 		void postReset();
 		uint16_t destroy();
-		void resolve();
+		void resolve(const Rect& _rect);
 		void discard(uint16_t _flags);
 		bool isSrgbWrite() const;
 
@@ -1649,7 +1663,7 @@ namespace bgfx { namespace gl
 		uint16_t m_denseIdx;
 		uint8_t  m_num;
 		uint8_t  m_numTh;
-		uint8_t  m_numDrawBuffers;
+		uint8_t  m_drawBufferMask;
 		bool     m_needPresent;
 		Attachment m_attachment[BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS];
 	};
@@ -1661,7 +1675,8 @@ namespace bgfx { namespace gl
 			, m_numSamplerTargets(0)
 			, m_constantBuffer(NULL)
 			, m_numPredefined(0)
-			, m_numFragOutputs(UINT8_MAX)
+			, m_fragDataMask(UINT8_MAX)
+			, m_pointSize(false)
 			, m_intAttribMask(0)
 			, m_uintAttribMask(0)
 		{
@@ -1704,7 +1719,8 @@ namespace bgfx { namespace gl
 		UniformBuffer* m_constantBuffer;
 		PredefinedUniform m_predefined[PredefinedUniform::Count];
 		uint8_t m_numPredefined;
-		uint8_t m_numFragOutputs;
+		uint8_t m_fragDataMask;
+		bool m_pointSize;
 		uint32_t m_intAttribMask;
 		uint32_t m_uintAttribMask;
 	};

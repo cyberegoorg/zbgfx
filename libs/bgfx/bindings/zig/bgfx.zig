@@ -397,6 +397,10 @@ pub const DiagnosticFlags_SyncValidation: DiagnosticFlags         = 0x00000004;
 /// the next one.
 pub const DiagnosticFlags_Serialize: DiagnosticFlags              = 0x00000008;
 
+/// Check that the type of every fragment shader output a draw call writes matches
+/// the frame buffer attachment it's written to. Requires `Init::debug`.
+pub const DiagnosticFlags_DrawValidation: DiagnosticFlags         = 0x00000010;
+
 pub const BufferFlags = u16;
 pub const BufferFlags_None: BufferFlags                   = 0x0000;
 
@@ -1473,6 +1477,29 @@ pub const UniformFreq = enum(c_int) {
     Count
 };
 
+pub const ColorSpace = enum(c_int) {
+    /// sRGB: BT.709 primaries, sRGB transfer function.
+    Srgb,
+
+    /// Display P3: P3 primaries, D65 white point, sRGB transfer function.
+    DisplayP3,
+
+    /// scRGB: BT.709 primaries, linear. 1.0 is SDR white, values above it are
+    /// brighter (HDR), values below 0.0 are colors outside of BT.709 gamut.
+    /// Needs floating point color format (`TextureFormat::RGBA16F`).
+    ScRgb,
+
+    /// HDR10: BT.2020 primaries, SMPTE ST 2084 (PQ) transfer function. 1.0 is
+    /// 10000 cd/m^2. Needs at least 10-bit color format (`TextureFormat::RGB10A2`).
+    Bt2100Pq,
+
+    /// HLG: BT.2020 primaries, ARIB STD-B67 (HLG) transfer function. Needs at
+    /// least 10-bit color format (`TextureFormat::RGB10A2`).
+    Bt2100Hlg,
+
+    Count
+};
+
 pub const BackbufferRatio = enum(c_int) {
     /// Equal to the main window's backbuffer.
     Equal,
@@ -1592,6 +1619,19 @@ pub const ViewMode = enum(c_int) {
     Count
 };
 
+pub const ViewStatsType = enum(c_int) {
+    /// Blits submitted to the view.
+    Blit,
+
+    /// Compute dispatches submitted to the view.
+    Compute,
+
+    /// Draw calls submitted to the view.
+    Draw,
+
+    Count
+};
+
 pub const ShadingRate = enum(c_int) {
     /// 1x1
     Rate1x1,
@@ -1691,6 +1731,7 @@ pub const Caps = extern struct {
         numGPUs: u8,
         gpu: [4]GPU,
         limits: Limits,
+        colorSpace: [5]bool,
         formats: [105]u32,
         codecs: [3]u32,
     };
@@ -1698,6 +1739,7 @@ pub const Caps = extern struct {
     pub const InternalData = extern struct {
         caps: [*c]const Caps,
         context: ?*anyopaque,
+        queue: ?*anyopaque,
     };
 
     pub const PlatformData = extern struct {
@@ -1713,6 +1755,7 @@ pub const Caps = extern struct {
         height: u32,
         flags: u32,
         formatColor: TextureFormat,
+        colorSpace: ColorSpace,
         formatDepthStencil: TextureFormat,
         depth: TextureHandle,
         numBackBuffers: u8,
@@ -1895,6 +1938,7 @@ pub const Init = extern struct {
     pub const ViewStats = extern struct {
         name: [256]u8,
         view: ViewId,
+        type: ViewStatsType,
         cpuTimeBegin: i64,
         cpuTimeEnd: i64,
         gpuTimeBegin: i64,
@@ -1953,7 +1997,7 @@ pub const Init = extern struct {
         height: u16,
         textWidth: u16,
         textHeight: u16,
-        numViews: u16,
+        numViewStats: u16,
         viewStats: [*c]ViewStats,
         numEncoders: u8,
         encoderStats: [*c]EncoderStats,

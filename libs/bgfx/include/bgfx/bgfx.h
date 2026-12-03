@@ -324,6 +324,27 @@ namespace bgfx
 		};
 	};
 
+	/// Swap chain color space: the primaries and the transfer function the color
+	/// buffer's values are presented as. The compositor takes them from there to the
+	/// display. See: `SwapChain::colorSpace`, `Caps::colorSpace`.
+	///
+	/// @attention C99's equivalent binding is `bgfx_color_space_t`.
+	///
+	struct ColorSpace
+	{
+		/// Color spaces:
+		enum Enum
+		{
+			Srgb,      //!< sRGB: BT.709 primaries, sRGB transfer function.
+			DisplayP3, //!< Display P3: P3 primaries, D65 white point, sRGB transfer function.
+			ScRgb,     //!< scRGB: BT.709 primaries, linear. 1.0 is SDR white, values above it are brighter (HDR), values below 0.0 are colors outside of BT.709 gamut. Needs floating point color format (`TextureFormat::RGBA16F`).
+			Bt2100Pq,  //!< HDR10: BT.2020 primaries, SMPTE ST 2084 (PQ) transfer function. 1.0 is 10000 cd/m^2. Needs at least 10-bit color format (`TextureFormat::RGB10A2`).
+			Bt2100Hlg, //!< HLG: BT.2020 primaries, ARIB STD-B67 (HLG) transfer function. Needs at least 10-bit color format (`TextureFormat::RGB10A2`).
+
+			Count
+		};
+	};
+
 	/// Backbuffer ratio enum.
 	///
 	/// The ratio is always relative to the window bgfx was initialized with, and is
@@ -461,6 +482,23 @@ namespace bgfx
 			Sequential,      //!< Sort in the same order in which submit calls were called.
 			DepthAscending,  //!< Sort draw call depth in ascending order.
 			DepthDescending, //!< Sort draw call depth in descending order.
+
+			Count
+		};
+	};
+
+	/// View stats type.
+	///
+	/// @attention C99's equivalent binding is `bgfx_view_stats_type_t`.
+	///
+	struct ViewStatsType
+	{
+		/// View stats types:
+		enum Enum
+		{
+			Blit,    //!< Blits submitted to the view.
+			Compute, //!< Compute dispatches submitted to the view.
+			Draw,    //!< Draw calls submitted to the view.
 
 			Count
 		};
@@ -651,6 +689,9 @@ namespace bgfx
 		uint8_t numGPUs;                        //!< Number of enumerated GPUs.
 		GPU gpu[4];                             //!< Enumerated GPUs.
 		Limits limits;                          //!< Renderer runtime limits.
+		bool colorSpace[ColorSpace::Count];     //!< Swap chain color spaces the window bgfx was initialized with can be
+		                                        ///  presented in: true for each `ColorSpace::Enum` it can. `ColorSpace::Srgb`
+		                                        ///  always is. See: `SwapChain::colorSpace`.
 		uint32_t formats[TextureFormat::Count]; //!< Supported texture format capabilities flags:
 		                                        ///    - `BGFX_CAPS_FORMAT_TEXTURE_NONE` - Texture format is not supported.
 		                                        ///    - `BGFX_CAPS_FORMAT_TEXTURE_2D` - Texture format is supported.
@@ -699,6 +740,7 @@ namespace bgfx
 	{
 		const Caps* caps; //!< Renderer capabilities.
 		void* context;    //!< GL context, or D3D device.
+		void* queue;      //!< D3D12 or Metal command queue.
 	};
 
 	/// Platform data.
@@ -711,7 +753,7 @@ namespace bgfx
 
 		void* context;                     //!< GL context, D3D device, or Vulkan device. If `NULL`, bgfx
 		                                   ///  will create context/device.
-		void* queue;                       //!< D3D12 Queue. If `NULL` bgfx will create queue.
+		void* queue;                       //!< D3D12 or Metal command queue. If `NULL` bgfx will create queue.
 		NativeWindowHandleType::Enum type; //!< Handle type. Needed for platforms having more than one option.
 	};
 
@@ -731,6 +773,13 @@ namespace bgfx
 		uint32_t height;                        //!< Swap chain height.
 		uint32_t flags;                         //!< See: `BGFX_SWAP_CHAIN_*`.
 		TextureFormat::Enum formatColor;        //!< Color format.
+		ColorSpace::Enum colorSpace;            //!< Color space the color buffer's values are in. `ColorSpace::Count` leaves it
+		                                        ///  to `BGFX_SWAP_CHAIN_HDR10` and `formatColor`: with the flag set
+		                                        ///  `TextureFormat::RGBA16F` is `ColorSpace::ScRgb` and `TextureFormat::RGB10A2`
+		                                        ///  is `ColorSpace::Bt2100Pq`, otherwise it is the platform's default (sRGB; on
+		                                        ///  macOS and iOS the display's own, not color managed). A color space
+		                                        ///  `Caps::colorSpace` doesn't have, or the window's surface has no `formatColor`
+		                                        ///  for, is ignored.
 		TextureFormat::Enum formatDepthStencil; //!< Depth/stencil format, or `TextureFormat::Count` for no depth. Ignored
 		                                        ///  when `depth` is valid.
 		TextureHandle depth;                    //!< Depth attachment. Must be created with `BGFX_TEXTURE_RT`, and match the
@@ -1114,13 +1163,14 @@ namespace bgfx
 	///
 	struct ViewStats
 	{
-		char name[256];       //!< View name.
-		ViewId view;          //!< View id.
-		int64_t cpuTimeBegin; //!< CPU (submit) begin time.
-		int64_t cpuTimeEnd;   //!< CPU (submit) end time.
-		int64_t gpuTimeBegin; //!< GPU begin time.
-		int64_t gpuTimeEnd;   //!< GPU end time.
-		uint32_t gpuFrameNum; //!< Frame which generated gpuTimeBegin, gpuTimeEnd.
+		char name[256];           //!< View name.
+		ViewId view;              //!< View id.
+		ViewStatsType::Enum type; //!< View stats type.
+		int64_t cpuTimeBegin;     //!< CPU (submit) begin time.
+		int64_t cpuTimeEnd;       //!< CPU (submit) end time.
+		int64_t gpuTimeBegin;     //!< GPU begin time.
+		int64_t gpuTimeEnd;       //!< GPU end time.
+		uint32_t gpuFrameNum;     //!< Frame which generated gpuTimeBegin, gpuTimeEnd.
 	};
 
 	/// Encoder stats.
@@ -1191,7 +1241,8 @@ namespace bgfx
 		uint16_t height;                    //!< Backbuffer height in pixels.
 		uint16_t textWidth;                 //!< Debug text width in characters.
 		uint16_t textHeight;                //!< Debug text height in characters.
-		uint16_t numViews;                  //!< Number of view stats.
+		uint16_t numViewStats;              //!< Number of view stats. View has one for each type of work
+		                                    ///  submitted to it. See: `bgfx::ViewStatsType`
 		ViewStats* viewStats;               //!< Array of View stats.
 		uint8_t numEncoders;                //!< Number of encoders used during frame.
 		EncoderStats* encoderStats;         //!< Array of encoder stats.
