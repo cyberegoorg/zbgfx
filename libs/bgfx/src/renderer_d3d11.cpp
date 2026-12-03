@@ -816,7 +816,6 @@ namespace bgfx { namespace d3d11
 			, m_fsChanges(0)
 			, m_rtMsaa(false)
 			, m_timerQuerySupport(false)
-			, m_directAccessSupport(false)
 		{
 			m_fbh = BGFX_INVALID_HANDLE;
 			bx::memSet(&m_scd, 0, sizeof(m_scd) );
@@ -1184,7 +1183,7 @@ namespace bgfx { namespace d3d11
 					m_scd.nwh             = _init.swapChain.nwh;
 					m_scd.ndt             = _init.swapChain.ndt;
 					m_scd.windowed        = true;
-					m_scd.hdr10           = 0 != (_init.swapChain.flags & BGFX_SWAP_CHAIN_HDR10);
+					m_scd.colorSpace      = getColorSpace(_init.swapChain);
 
 					if (NULL != m_scd.nwh)
 					{
@@ -1325,8 +1324,7 @@ namespace bgfx { namespace d3d11
 					| BGFX_CAPS_TEXTURE_EXTERNAL
 					);
 
-				m_timerQuerySupport   = true;
-				m_directAccessSupport = 0 != (g_caps.supported & BGFX_CAPS_TEXTURE_DIRECT_ACCESS);
+				m_timerQuerySupport = true;
 
 				g_caps.limits.maxComputeBindings = bx::min(BGFX_MAX_COMPUTE_BINDINGS
 					, D3D_FEATURE_LEVEL_11_1 <= m_featureLevel
@@ -1925,7 +1923,8 @@ namespace bgfx { namespace d3d11
 		void readTexture(TextureHandle _handle, void* _data, uint16_t _layer, uint8_t _mip) override
 		{
 			const TextureD3D11& texture = m_textures[_handle.idx];
-			const uint32_t subresource = _mip + _layer*texture.m_numMips;
+			const bool     texture3d   = TextureD3D11::Texture3D == texture.m_type;
+			const uint32_t subresource = _mip + (texture3d ? 0 : _layer*texture.m_numMips);
 
 			BX_ASSERT(NULL != texture.m_staging, "Texture must be created with BGFX_TEXTURE_READ_BACK.");
 
@@ -1946,7 +1945,7 @@ namespace bgfx { namespace d3d11
 
 			uint32_t srcWidth  = bx::max(1, texture.m_width >>_mip);
 			uint32_t srcHeight = bx::max(1, texture.m_height>>_mip);
-			uint8_t* src       = (uint8_t*)mapped.pData;
+			uint8_t* src       = (uint8_t*)mapped.pData + (texture3d ? _layer*mapped.DepthPitch : 0);
 			uint32_t srcPitch  = mapped.RowPitch;
 
 			const bimg::ImageBlockInfo& blockInfo = bimg::getBlockInfo(bimg::TextureFormat::Enum(texture.m_textureFormat) );
@@ -2593,14 +2592,9 @@ namespace bgfx { namespace d3d11
 				| BGFX_RESET_LOW_LATENCY_MASK
 				);
 
-			if (m_mainSwapChain.width              != _swapChain.width
-			||  m_mainSwapChain.height             != _swapChain.height
-			||  m_mainSwapChain.formatColor        != _swapChain.formatColor
-			||  m_mainSwapChain.formatDepthStencil != _swapChain.formatDepthStencil
-			||  m_mainSwapChain.nwh                != _swapChain.nwh
-			||  m_mainSwapChain.ndt                != _swapChain.ndt
-			||  m_mainSwapChain.flags              != _swapChain.flags
-			|| (m_reset&maskFlags)   != (_reset&maskFlags)
+			if (false
+			||  m_mainSwapChain    != _swapChain
+			|| (m_reset&maskFlags) != (_reset&maskFlags)
 			   )
 			{
 				uint32_t flags = _reset & (~BGFX_RESET_INTERNAL_FORCE);
@@ -2627,7 +2621,7 @@ namespace bgfx { namespace d3d11
 				m_scd.height = _swapChain.height;
 				// see comment in init() about why we don't worry about BGFX_RESET_SRGB_BACKBUFFER here
 				m_scd.format = s_textureFormat[_swapChain.formatColor].m_fmt;
-				m_scd.hdr10  = 0 != (_swapChain.flags & BGFX_SWAP_CHAIN_HDR10);
+				m_scd.colorSpace = getColorSpace(_swapChain);
 				m_scd.alphaMode = (_swapChain.flags & BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER)
 					? DXGI_ALPHA_MODE_PREMULTIPLIED
 					: DXGI_ALPHA_MODE_IGNORE
@@ -3240,7 +3234,7 @@ namespace bgfx { namespace d3d11
 			{
 				uint32_t cull = (_state&BGFX_STATE_CULL_MASK)>>BGFX_STATE_CULL_SHIFT;
 
-#if BX_PLATFORM_WINDOWS
+#if BX_PLATFORM_LINUX || BX_PLATFORM_WINDOWS || BX_PLATFORM_WINRT
 				if (m_deviceInterfaceVersion >= 3)
 				{
 					D3D11_RASTERIZER_DESC2 desc;
@@ -3264,12 +3258,12 @@ namespace bgfx { namespace d3d11
 					DX_CHECK(device3->CreateRasterizerState2(&desc, reinterpret_cast<ID3D11RasterizerState2**>(&rs) ) );
 				}
 				else
-#endif // BX_PLATFORM_WINDOWS
+#endif // BX_PLATFORM_LINUX || BX_PLATFORM_WINDOWS || BX_PLATFORM_WINRT
 				{
 					D3D11_RASTERIZER_DESC desc;
 					desc.FillMode = _wireframe ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
 					desc.CullMode = s_cullMode[cull];
-					desc.FrontCounterClockwise = false;
+					desc.FrontCounterClockwise = !!(_state&BGFX_STATE_FRONT_CCW);
 					desc.DepthBias             = _depthBias;
 					desc.DepthBiasClamp        = _clamp;
 					desc.SlopeScaledDepthBias  = _slopeScale;
@@ -4367,7 +4361,6 @@ namespace bgfx { namespace d3d11
 		FrameBufferHandle m_fbh;
 		bool m_rtMsaa;
 		bool m_timerQuerySupport;
-		bool m_directAccessSupport;
 	};
 
 	static RendererContextD3D11* s_renderD3D11;
@@ -5350,7 +5343,7 @@ namespace bgfx { namespace d3d11
 			}
 
 			const bool external = 0 != _external;
-			const bool directAccess = s_renderD3D11->m_directAccessSupport
+			const bool directAccess = 0 != (g_caps.supported & BGFX_CAPS_TEXTURE_DIRECT_ACCESS)
 				&& !renderTarget
 				&& !readBack
 				&& !blit
@@ -6193,7 +6186,7 @@ namespace bgfx { namespace d3d11
 		scd.nwh        = m_desc.nwh;
 		scd.ndt        = m_desc.ndt;
 		scd.sampleDesc = s_msaa[(m_desc.flags&BGFX_SWAP_CHAIN_MSAA_MASK)>>BGFX_SWAP_CHAIN_MSAA_SHIFT];
-		scd.hdr10      = 0 != (m_desc.flags & BGFX_SWAP_CHAIN_HDR10);
+		scd.colorSpace = getColorSpace(m_desc);
 		scd.alphaMode  = (m_desc.flags & BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER)
 			? DXGI_ALPHA_MODE_PREMULTIPLIED
 			: DXGI_ALPHA_MODE_IGNORE
@@ -6338,7 +6331,10 @@ namespace bgfx { namespace d3d11
 		m_num   = 0;
 		m_nwh   = NULL;
 		m_numTh = 0;
-		m_needPresent = false;
+		m_needPresent        = false;
+		m_needsQuadClear     = false;
+		m_needsQuadClearZero = false;
+		m_intColorMask       = 0;
 
 		uint16_t denseIdx = m_denseIdx;
 		m_denseIdx = UINT16_MAX;
@@ -6499,9 +6495,13 @@ namespace bgfx { namespace d3d11
 					}
 					else if (Access::Write == at.access)
 					{
-						m_needsQuadClearZero |= 0 != at.mip
-							|| 0 != at.layer
-							|| 1 < texture.m_numLayers
+						m_needsQuadClearZero |= true
+							&& (1 == at.numLayers)
+							&& (false
+								|| 0 != at.mip
+								|| 0 != at.layer
+								|| 1 < texture.m_numLayers
+							 	)
 							;
 
 						m_intColorMask |= isIntegerFormat(TextureFormat::Enum(texture.m_textureFormat) ) ? uint8_t(1<<m_num) : 0;
@@ -6623,33 +6623,17 @@ namespace bgfx { namespace d3d11
 
 		if (BGFX_CLEAR_COLOR & _clear.m_flags)
 		{
-			if (BGFX_CLEAR_COLOR_USE_PALETTE & _clear.m_flags)
+			const bool usePalette = 0 != (BGFX_CLEAR_COLOR_USE_PALETTE & _clear.m_flags);
+
+			for (uint32_t ii = 0, num = m_num; ii < num; ++ii)
 			{
-				for (uint32_t ii = 0, num = m_num; ii < num; ++ii)
+				if (NULL != m_rtv[ii]
+				&& (!usePalette || UINT8_MAX != _clear.m_index[ii]) )
 				{
-					uint8_t index = _clear.m_index[ii];
-					if (NULL != m_rtv[ii]
-					&&  UINT8_MAX != index)
-					{
-						deviceCtx->ClearRenderTargetView(m_rtv[ii], _palette[index]);
-					}
-				}
-			}
-			else
-			{
-				float frgba[4] =
-				{
-					_clear.m_index[0]*1.0f/255.0f,
-					_clear.m_index[1]*1.0f/255.0f,
-					_clear.m_index[2]*1.0f/255.0f,
-					_clear.m_index[3]*1.0f/255.0f,
-				};
-				for (uint32_t ii = 0, num = m_num; ii < num; ++ii)
-				{
-					if (NULL != m_rtv[ii])
-					{
-						deviceCtx->ClearRenderTargetView(m_rtv[ii], frgba);
-					}
+					float rgba[4];
+					getClearColor(rgba, _clear, _palette, ii, 0 != (m_intColorMask & (1<<ii) ) );
+
+					deviceCtx->ClearRenderTargetView(m_rtv[ii], rgba);
 				}
 			}
 		}
@@ -7254,6 +7238,13 @@ namespace bgfx { namespace d3d11
 			0.0f,
 		};
 
+		ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+		ID3D11DepthStencilView* dsv = NULL;
+		deviceCtx->OMGetRenderTargets(BX_COUNTOF(rtv), rtv, &dsv);
+		deviceCtx->OMSetRenderTargets(0, NULL, NULL);
+
+		invalidateCompute();
+
 		deviceCtx->CSSetShader(shader.m_computeShader, NULL, 0);
 		deviceCtx->CSSetShaderResources(0, 1, &srv);
 		deviceCtx->CSSetUnorderedAccessViews(0, 1, &uav, NULL);
@@ -7277,6 +7268,15 @@ namespace bgfx { namespace d3d11
 		deviceCtx->CSSetShader(NULL, NULL, 0);
 
 		m_currentProgram = NULL;
+
+		deviceCtx->OMSetRenderTargets(BX_COUNTOF(rtv), rtv, dsv);
+
+		for (uint32_t ii = 0; ii < BX_COUNTOF(rtv); ++ii)
+		{
+			DX_RELEASE_I(rtv[ii]);
+		}
+
+		DX_RELEASE_I(dsv);
 
 		DX_RELEASE(srv, 0);
 		DX_RELEASE(uav, 0);
@@ -7501,7 +7501,7 @@ namespace bgfx { namespace d3d11
 		if (m_timerQuerySupport)
 		{
 			m_gpuTimer.resize(getNumTimerQueries(_render, m_gpuTimer.m_control.getSize() ) );
-			frameQueryIdx = m_gpuTimer.begin(BGFX_CONFIG_MAX_VIEWS, _render->m_frameNum);
+			frameQueryIdx = m_gpuTimer.begin(kTimerResultFrame, _render->m_frameNum);
 		}
 
 		if (0 < _render->m_iboffset)
@@ -7620,6 +7620,8 @@ namespace bgfx { namespace d3d11
 					viewState.setView(*renderView);
 					currentProgram = BGFX_INVALID_HANDLE;
 
+					resolveFrameBuffer(renderView->m_fbh);
+
 					if (item > 1)
 					{
 						profiler.end();
@@ -7629,9 +7631,9 @@ namespace bgfx { namespace d3d11
 					formatViewName(viewName, _render, view, "  ");
 					BGFX_D3D11_PROFILER_BEGIN(view, kColorView);
 
-					profiler.begin(view);
+					profiler.blit(this, bs, view);
+					profiler.begin(view, isCompute ? ViewStatsType::Compute : ViewStatsType::Draw);
 
-					resolveFrameBuffer(renderView->m_fbh);
 					submitUniformCache(ucs, view);
 					submitBlit(bs, view);
 
@@ -7848,6 +7850,8 @@ namespace bgfx { namespace d3d11
 
 				if (wasCompute)
 				{
+					profiler.setType(ViewStatsType::Draw);
+
 					setViewType(viewName, " ");
 					BGFX_D3D11_PROFILER_END();
 					BGFX_D3D11_PROFILER_BEGIN(view, kColorDraw);
@@ -8455,6 +8459,7 @@ namespace bgfx { namespace d3d11
 				invalidateCompute();
 			}
 
+			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS);
 			submitBlit(bs, BGFX_CONFIG_MAX_VIEWS);
 
 			if (0 < _render->m_numRenderItems)
@@ -8490,7 +8495,7 @@ namespace bgfx { namespace d3d11
 		{
 			m_gpuTimer.end(frameQueryIdx);
 
-			const TimerQueryD3D11::Result& result = m_gpuTimer.m_result[BGFX_CONFIG_MAX_VIEWS];
+			const TimerQueryD3D11::Result& result = m_gpuTimer.m_result[kTimerResultFrame];
 			double toGpuMs = 1000.0 / double(result.m_frequency);
 			elapsedGpuMs   = (result.m_end - result.m_begin) * toGpuMs;
 			maxGpuElapsed  = elapsedGpuMs > maxGpuElapsed ? elapsedGpuMs : maxGpuElapsed;
@@ -8504,7 +8509,7 @@ namespace bgfx { namespace d3d11
 		perfStats.cpuTimeBegin  = timeBegin;
 		perfStats.cpuTimeEnd    = timeEnd;
 		perfStats.cpuTimerFreq  = timerFreq;
-		const TimerQueryD3D11::Result& result = m_gpuTimer.m_result[BGFX_CONFIG_MAX_VIEWS];
+		const TimerQueryD3D11::Result& result = m_gpuTimer.m_result[kTimerResultFrame];
 		perfStats.gpuTimeBegin  = result.m_begin;
 		perfStats.gpuTimeEnd    = result.m_end;
 		perfStats.gpuTimerFreq  = result.m_frequency;

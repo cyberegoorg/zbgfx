@@ -957,6 +957,7 @@ WGPU_IMPORT
 			, m_callbackMode(WGPUCallbackMode_AllowProcessEvents)
 			, m_timedWaitAny(true)
 			, m_diagnostics(BGFX_DIAGNOSTIC_NONE)
+			, m_reset(BGFX_RESET_NONE)
 			, m_maxAnisotropy(1)
 			, m_wireframe(false)
 			, m_mipGen(NULL)
@@ -1360,6 +1361,8 @@ WGPU_IMPORT
 						ifSupported(WGPUFeatureName_Depth32FloatStencil8),
 
 						ifSupported(WGPUFeatureName_ShaderF16),
+
+						ifSupported(WGPUFeatureName_TransientAttachments),
 					};
 
 					bx::quickSort(requiredFeatures, BX_COUNTOF(requiredFeatures) );
@@ -2642,7 +2645,7 @@ WGPU_IMPORT
 			wgpuRelease(blitRenderPassEncoder);
 		}
 
-		void resolveDepth(WGPUCommandEncoder _cmdEncoder, TextureHandle _textureHandle, uint32_t _mip)
+		void resolveDepth(WGPUCommandEncoder _cmdEncoder, TextureHandle _textureHandle, uint32_t _mip, const Rect& _rect)
 		{
 			const TextureWGPU& texture = m_textures[_textureHandle.idx];
 			const ProgramHandle programHandle = g_depthResolve->m_program[DepthResolve::Texture2D];
@@ -2804,6 +2807,7 @@ WGPU_IMPORT
 			WGPURenderPassEncoder renderPassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginRenderPass(_cmdEncoder, &renderPassDesc) );
 			WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline->pipeline) );
 			WGPU_CHECK(wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroup.bindGroup, bindGroup.numOffsets, sbo.offsets) );
+			WGPU_CHECK(wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, _rect.m_x, _rect.m_y, _rect.m_width, _rect.m_height) );
 			WGPU_CHECK(wgpuRenderPassEncoderDraw(renderPassEncoder, 3, 1, 0, 0) );
 			WGPU_CHECK(wgpuRenderPassEncoderEnd(renderPassEncoder) );
 			wgpuRelease(renderPassEncoder);
@@ -2812,11 +2816,24 @@ WGPU_IMPORT
 			wgpuRelease(depthView);
 		}
 
-		RenderPipeline* getDepthUploadPipeline(WGPUTextureFormat _format)
+		void resolveColor(WGPUCommandEncoder _cmdEncoder, TextureHandle _textureHandle, WGPUTextureView _dst, WGPUTextureFormat _format, const Rect& _rect)
 		{
+			const TextureWGPU& texture = m_textures[_textureHandle.idx];
+			const ProgramHandle programHandle = g_colorResolve->m_program;
+			const ProgramWGPU& program = m_program[programHandle.idx];
+
+			const uint32_t srgb = s_textureFormat[texture.m_textureFormat].m_fmtSrgb == _format
+				? BGFX_SAMPLER_SRGB
+				: BGFX_SAMPLER_NONE
+				;
+
+			RenderBind renderBind;
+			renderBind.clear();
+			renderBind.m_bind[0].setTexture(_textureHandle, BGFX_SAMPLER_POINT|BGFX_SAMPLER_UVW_CLAMP|srgb);
+
 			bx::HashMurmur3 murmur;
 			murmur.begin();
-			murmur.add("bgfx_depthUpload", 16);
+			murmur.add(programHandle.idx);
 			murmur.add(_format);
 			const uint32_t hash = murmur.end();
 
@@ -2824,57 +2841,170 @@ WGPU_IMPORT
 
 			if (NULL == renderPipeline)
 			{
-				static const char s_wgsl[] =
-					"@group(0) @binding(0) var s_src : texture_2d<f32>;\n"
-					"\n"
-					"@vertex fn vs(@builtin(vertex_index) _id : u32) -> @builtin(position) vec4f\n"
-					"{\n"
-					"\treturn vec4f(select(-1.0, 3.0, 1u == _id), select(-1.0, 3.0, 2u == _id), 0.0, 1.0);\n"
-					"}\n"
-					"\n"
-					"@fragment fn fs(@builtin(position) _pos : vec4f) -> @builtin(frag_depth) f32\n"
-					"{\n"
-					"\treturn textureLoad(s_src, vec2i(_pos.xy), 0).x;\n"
-					"}\n"
-					;
+				WGPUBindGroupLayoutEntry entries[2 + BGFX_CONFIG_MAX_TEXTURE_SAMPLERS * 3];
+				const uint8_t entryCount = fillBindGroupLayoutEntry(entries, program, renderBind, false);
 
-				WGPUShaderSourceWGSL shaderSourceWgsl =
+				const WGPUBindGroupLayoutDescriptor bindGroupLayoutDesc =
 				{
-					.chain =
-					{
-						.next  = NULL,
-						.sType = WGPUSType_ShaderSourceWGSL,
-					},
-					.code =
-					{
-						.data   = s_wgsl,
-						.length = sizeof(s_wgsl) - 1,
-					},
-				};
-
-				const WGPUShaderModuleDescriptor shaderModuleDesc =
-				{
-					.nextInChain = &shaderSourceWgsl.chain,
+					.nextInChain = NULL,
 					.label       = WGPU_STRING_VIEW_INIT,
+					.entryCount  = entryCount,
+					.entries     = entries,
 				};
 
-				WGPUShaderModule module = WGPU_CHECK(wgpuDeviceCreateShaderModule(m_device, &shaderModuleDesc) );
+				WGPUBindGroupLayout bindGroupLayout = WGPU_CHECK(wgpuDeviceCreateBindGroupLayout(m_device, &bindGroupLayoutDesc) );
 
-				WGPUBindGroupLayoutEntry entry;
-				initTextureBinding(entry
+				const WGPUPipelineLayoutDescriptor pipelineLayoutDesc =
+				{
+					.nextInChain          = NULL,
+					.label                = WGPU_STRING_VIEW_INIT,
+					.bindGroupLayoutCount = 1,
+					.bindGroupLayouts     = &bindGroupLayout,
+					.immediateSize        = 0,
+				};
+
+				WGPUPipelineLayout pipelineLayout = WGPU_CHECK(wgpuDeviceCreatePipelineLayout(m_device, &pipelineLayoutDesc) );
+
+				const WGPUColorTargetState colorTargetState =
+				{
+					.nextInChain = NULL,
+					.format      = _format,
+					.blend       = NULL,
+					.writeMask   = WGPUColorWriteMask_All,
+				};
+
+				const WGPUFragmentState fragmentState =
+				{
+					.nextInChain   = NULL,
+					.module        = program.m_fsh->getModule(false),
+					.entryPoint    = WGPU_STRING_VIEW_INIT,
+					.constantCount = 0,
+					.constants     = NULL,
+					.targetCount   = 1,
+					.targets       = &colorTargetState,
+				};
+
+				const WGPURenderPipelineDescriptor renderPipelineDesc =
+				{
+					.nextInChain = NULL,
+					.label       = WGPU_STRING_VIEW_INIT,
+					.layout      = pipelineLayout,
+					.vertex =
+					{
+						.nextInChain   = NULL,
+						.module        = program.m_vsh->getModule(false),
+						.entryPoint    = WGPU_STRING_VIEW_INIT,
+						.constantCount = 0,
+						.constants     = NULL,
+						.bufferCount   = 0,
+						.buffers       = NULL,
+					},
+					.primitive =
+					{
+						.nextInChain      = NULL,
+						.topology         = WGPUPrimitiveTopology_TriangleList,
+						.stripIndexFormat = WGPUIndexFormat_Undefined,
+						.frontFace        = WGPUFrontFace_CCW,
+						.cullMode         = WGPUCullMode_None,
+						.unclippedDepth   = false,
+					},
+					.depthStencil = NULL,
+					.multisample =
+					{
+						.nextInChain            = NULL,
+						.count                  = 1,
+						.mask                   = UINT32_MAX,
+						.alphaToCoverageEnabled = false,
+					},
+					.fragment = &fragmentState,
+				};
+
+				const WGPURenderPipeline pipeline = WGPU_CHECK(wgpuDeviceCreateRenderPipeline(m_device, &renderPipelineDesc) );
+
+				renderPipeline = m_renderPipelineCache.add(
+					  hash
+					, {
+						.bindGroupLayout = bindGroupLayout,
+						.pipeline        = pipeline,
+					}
 					, 0
+					);
+				wgpuRelease(pipelineLayout);
+			}
+
+			const WGPURenderPassColorAttachment colorAttachment =
+			{
+				.nextInChain   = NULL,
+				.view          = _dst,
+				.depthSlice    = WGPU_DEPTH_SLICE_UNDEFINED,
+				.resolveTarget = NULL,
+				.loadOp        = WGPULoadOp_Load,
+				.storeOp       = WGPUStoreOp_Store,
+				.clearValue    = {},
+			};
+
+			const WGPURenderPassDescriptor renderPassDesc =
+			{
+				.nextInChain            = NULL,
+				.label                  = WGPU_STRING_VIEW_INIT,
+				.colorAttachmentCount   = 1,
+				.colorAttachments       = &colorAttachment,
+				.depthStencilAttachment = NULL,
+				.occlusionQuerySet      = NULL,
+				.timestampWrites        = NULL,
+			};
+
+			ChunkedScratchBufferOffset sbo;
+			bx::memSet(&sbo, 0, sizeof(sbo) );
+			BindGroup bindGroup = createBindGroup(renderPipeline->bindGroupLayout, program, renderBind, sbo, false);
+
+			WGPURenderPassEncoder renderPassEncoder = WGPU_CHECK(wgpuCommandEncoderBeginRenderPass(_cmdEncoder, &renderPassDesc) );
+			WGPU_CHECK(wgpuRenderPassEncoderSetPipeline(renderPassEncoder, renderPipeline->pipeline) );
+			WGPU_CHECK(wgpuRenderPassEncoderSetBindGroup(renderPassEncoder, 0, bindGroup.bindGroup, bindGroup.numOffsets, sbo.offsets) );
+			WGPU_CHECK(wgpuRenderPassEncoderSetScissorRect(renderPassEncoder, _rect.m_x, _rect.m_y, _rect.m_width, _rect.m_height) );
+			WGPU_CHECK(wgpuRenderPassEncoderDraw(renderPassEncoder, 3, 1, 0, 0) );
+			WGPU_CHECK(wgpuRenderPassEncoderEnd(renderPassEncoder) );
+			wgpuRelease(renderPassEncoder);
+
+			release(bindGroup);
+		}
+
+		RenderPipeline* getDepthUploadPipeline(WGPUTextureFormat _format)
+		{
+			const ProgramHandle programHandle = g_depthUpload->m_program;
+			const ProgramWGPU& program = m_program[programHandle.idx];
+			const ShaderBinding& shaderBind = program.m_shaderBinding[0];
+
+			bx::HashMurmur3 murmur;
+			murmur.begin();
+			murmur.add(programHandle.idx);
+			murmur.add(_format);
+			const uint32_t hash = murmur.end();
+
+			RenderPipeline* renderPipeline = m_renderPipelineCache.find(hash);
+
+			if (NULL == renderPipeline)
+			{
+				WGPUBindGroupLayoutEntry entries[2];
+				initTextureBinding(entries[0]
+					, shaderBind.binding
 					, WGPUShaderStage_Fragment
 					, WGPUTextureSampleType_UnfilterableFloat
 					, WGPUTextureViewDimension_2D
 					, false
+					);
+				initSamplerBinding(entries[1]
+					, shaderBind.samplerBinding
+					, WGPUShaderStage_Fragment
+					, WGPUSamplerBindingType_NonFiltering
 					);
 
 				const WGPUBindGroupLayoutDescriptor bindGroupLayoutDesc =
 				{
 					.nextInChain = NULL,
 					.label       = WGPU_STRING_VIEW_INIT,
-					.entryCount  = 1,
-					.entries     = &entry,
+					.entryCount  = BX_COUNTOF(entries),
+					.entries     = entries,
 				};
 
 				WGPUBindGroupLayout bindGroupLayout = WGPU_CHECK(wgpuDeviceCreateBindGroupLayout(m_device, &bindGroupLayoutDesc) );
@@ -2916,7 +3046,7 @@ WGPU_IMPORT
 				const WGPUFragmentState fragmentState =
 				{
 					.nextInChain   = NULL,
-					.module        = module,
+					.module        = program.m_fsh->getModule(false),
 					.entryPoint    = WGPU_STRING_VIEW_INIT,
 					.constantCount = 0,
 					.constants     = NULL,
@@ -2932,7 +3062,7 @@ WGPU_IMPORT
 					.vertex =
 					{
 						.nextInChain   = NULL,
-						.module        = module,
+						.module        = program.m_vsh->getModule(false),
 						.entryPoint    = WGPU_STRING_VIEW_INIT,
 						.constantCount = 0,
 						.constants     = NULL,
@@ -2971,7 +3101,6 @@ WGPU_IMPORT
 					);
 
 				wgpuRelease(pipelineLayout);
-				wgpuRelease(module);
 			}
 
 			return renderPipeline;
@@ -3077,16 +3206,28 @@ WGPU_IMPORT
 			WGPUTextureView stagingView = WGPU_CHECK(wgpuTextureCreateView(staging, NULL) );
 
 			const RenderPipeline& renderPipeline = *getDepthUploadPipeline(_texture.m_fmt);
+			const ShaderBinding& shaderBind = m_program[g_depthUpload->m_program.idx].m_shaderBinding[0];
 
-			const WGPUBindGroupEntry bindGroupEntry =
+			const WGPUBindGroupEntry bindGroupEntries[] =
 			{
-				.nextInChain = NULL,
-				.binding     = 0,
-				.buffer      = NULL,
-				.offset      = 0,
-				.size        = 0,
-				.sampler     = NULL,
-				.textureView = stagingView,
+				{
+					.nextInChain = NULL,
+					.binding     = shaderBind.binding,
+					.buffer      = NULL,
+					.offset      = 0,
+					.size        = 0,
+					.sampler     = NULL,
+					.textureView = stagingView,
+				},
+				{
+					.nextInChain = NULL,
+					.binding     = shaderBind.samplerBinding,
+					.buffer      = NULL,
+					.offset      = 0,
+					.size        = 0,
+					.sampler     = _texture.getSamplerState(BGFX_SAMPLER_POINT|BGFX_SAMPLER_UVW_CLAMP),
+					.textureView = NULL,
+				},
 			};
 
 			const WGPUBindGroupDescriptor bindGroupDesc =
@@ -3094,8 +3235,8 @@ WGPU_IMPORT
 				.nextInChain = NULL,
 				.label       = WGPU_STRING_VIEW_INIT,
 				.layout      = renderPipeline.bindGroupLayout,
-				.entryCount  = 1,
-				.entries     = &bindGroupEntry,
+				.entryCount  = BX_COUNTOF(bindGroupEntries),
+				.entries     = bindGroupEntries,
 			};
 
 			WGPUBindGroup bindGroup = WGPU_CHECK(wgpuDeviceCreateBindGroup(m_device, &bindGroupDesc) );
@@ -3390,8 +3531,15 @@ WGPU_IMPORT
 				invalidateBindGroupCache();
 			}
 
+			uint32_t flags = _reset & ~(0
+				| BGFX_RESET_SUSPEND
+				| BGFX_RESET_MAXANISOTROPY
+				);
+
 			if (!m_backBuffer.isSwapChain() )
 			{
+				m_reset = flags & ~BGFX_RESET_INTERNAL_FORCE;
+
 				if (m_mainSwapChain.width  != _swapChain.width
 				||  m_mainSwapChain.height != _swapChain.height)
 				{
@@ -3407,20 +3555,9 @@ WGPU_IMPORT
 				return suspended;
 			}
 
-			uint32_t flags = _reset & ~(0
-				| BGFX_RESET_SUSPEND
-				| BGFX_RESET_MAXANISOTROPY
-				);
-
 			if (false
-			||  m_mainSwapChain.formatColor        != _swapChain.formatColor
-			||  m_mainSwapChain.formatDepthStencil != _swapChain.formatDepthStencil
-			||  m_mainSwapChain.width              != _swapChain.width
-			||  m_mainSwapChain.height             != _swapChain.height
-			||  m_mainSwapChain.nwh                != _swapChain.nwh
-			||  m_mainSwapChain.ndt                != _swapChain.ndt
-			||  m_mainSwapChain.flags              != _swapChain.flags
-			||  m_reset              != flags
+			||  m_mainSwapChain != _swapChain
+			||  m_reset         != flags
 				)
 			{
 				flags &= ~BGFX_RESET_INTERNAL_FORCE;
@@ -4051,13 +4188,6 @@ WGPU_IMPORT
 				uint16_t attrMask[Attrib::Count];
 				bx::memCopy(attrMask, program.m_vsh->m_attrMask, sizeof(attrMask) );
 
-				uint32_t maxShaderLocation = 0;
-
-				for (uint32_t attr = 0; attr < Attrib::Count; ++attr)
-				{
-					maxShaderLocation = bx::max(maxShaderLocation, program.m_vsh->m_attrRemap[attr]);
-				}
-
 				if (UINT32_MAX != _streamMask)
 				{
 					for (bx::BitMaskToIndexIteratorT it(_streamMask)
@@ -4109,17 +4239,23 @@ WGPU_IMPORT
 					}
 				}
 
-				const uint32_t firstInstanceLocation = maxShaderLocation + (0 < numStreams);
-				const uint32_t numFallback = 0 < numStreams ? program.m_vsh->m_numInstanceData : 0;
+				const uint32_t numFallback = 0 < numStreams ? BX_COUNTOF(program.m_vsh->m_instanceLocation) : 0;
 
 				for (uint32_t ii = _numInstanceData; ii < numFallback; ++ii)
 				{
+					const uint8_t location = program.m_vsh->m_instanceLocation[ii];
+
+					if (UINT8_MAX == location)
+					{
+						continue;
+					}
+
 					*elem =
 					{
 						.nextInChain    = NULL,
 						.format         = WGPUVertexFormat_Unorm8x4,
 						.offset         = 0,
-						.shaderLocation = firstInstanceLocation+ii,
+						.shaderLocation = location,
 					};
 
 					++elem;
@@ -4128,14 +4264,24 @@ WGPU_IMPORT
 
 				if (0 < _numInstanceData)
 				{
-					for (uint32_t ii = 0; ii < _numInstanceData; ++ii)
+					const uint32_t numInstanceData = bx::min<uint32_t>(_numInstanceData, BX_COUNTOF(program.m_vsh->m_instanceLocation) );
+					uint32_t numInstanceAttribs = 0;
+
+					for (uint32_t ii = 0; ii < numInstanceData; ++ii)
 					{
-						elem[ii] =
+						const uint8_t location = program.m_vsh->m_instanceLocation[ii];
+
+						if (UINT8_MAX == location)
+						{
+							continue;
+						}
+
+						elem[numInstanceAttribs++] =
 						{
 							.nextInChain = 0,
 							.format      = WGPUVertexFormat_Float32x4,
 							.offset      = ii*16ull,
-							.shaderLocation = firstInstanceLocation+ii,
+							.shaderLocation = location,
 						};
 					}
 
@@ -4144,7 +4290,7 @@ WGPU_IMPORT
 						.nextInChain    = NULL,
 						.stepMode       = WGPUVertexStepMode_Instance,
 						.arrayStride    = _numInstanceData*16ull,
-						.attributeCount = _numInstanceData,
+						.attributeCount = numInstanceAttribs,
 						.attributes     = elem,
 					};
 
@@ -5233,7 +5379,9 @@ WGPU_IMPORT
 
 		bx::read(&reader, m_numAttrs, &err);
 
-		m_numInstanceData = 0;
+		bx::memSet(m_instanceLocation, UINT8_MAX, sizeof(m_instanceLocation) );
+
+		uint8_t numInstanceData = 0;
 
 		for (uint8_t ii = 0; ii < m_numAttrs; ++ii)
 		{
@@ -5249,7 +5397,18 @@ WGPU_IMPORT
 			}
 			else
 			{
-				++m_numInstanceData;
+				const uint8_t idx  = idToInstanceData(id);
+				const uint8_t inst = UINT8_MAX != idx
+					? idx
+					: numInstanceData
+					;
+
+				if (inst < BX_COUNTOF(m_instanceLocation) )
+				{
+					m_instanceLocation[inst] = ii;
+				}
+
+				++numInstanceData;
 			}
 		}
 
@@ -5261,12 +5420,16 @@ WGPU_IMPORT
 		murmur.add(m_numAttrs);
 		murmur.add(m_attrMask,  m_numAttrs);
 		murmur.add(m_attrRemap, m_numAttrs);
+		murmur.add(m_instanceLocation, sizeof(m_instanceLocation) );
 		m_hash = murmur.end();
 
 		bx::read(&reader, m_size, &err);
 		bx::read(&reader, m_blockSize, &err);
 
-		m_outputMask = getFragmentOutputMask(bx::StringView( (const char*)m_code->data, m_code->size) );
+		m_outputMask = fragment && 0 != (kFragDataValid & hashOut)
+			? getFragDataMask(hashOut)
+			: getFragmentOutputMask(bx::StringView( (const char*)m_code->data, m_code->size) )
+			;
 
 		if (bx::strFind(bx::StringView( (const char*)m_code->data, m_code->size), "rgba8unorm").isEmpty() )
 		{
@@ -5572,6 +5735,19 @@ WGPU_IMPORT
 
 			const bool needResolve = 1 < m_msaaCount && !writeOnly;
 
+			const bool transient = true
+				&& 0 != (m_flags & BGFX_TEXTURE_RT_TRANSIENT)
+				&& 0 == (m_flags & BGFX_TEXTURE_MSAA_SAMPLE)
+				&& needResolve
+				&& !bimg::isDepth(bimg::TextureFormat::Enum(m_textureFormat) )
+				&& isFeatureSupported(WGPUFeatureName_TransientAttachments)
+				;
+
+			if (!transient)
+			{
+				m_flags &= ~BGFX_TEXTURE_RT_TRANSIENT;
+			}
+
 			BX_TRACE("Texture %3d: %s (requested: %s), %dx%d%s RT[%c], BO[%c], CW[%c]%s."
 				, s_renderWGPU->m_textures.indexOf(*this)
 				, getName( (TextureFormat::Enum)m_textureFormat)
@@ -5651,15 +5827,13 @@ WGPU_IMPORT
 
 			if (needResolve)
 			{
-				textureDesc.usage           = 0
-					| WGPUTextureUsage_RenderAttachment
-					| (false
-						|| bimg::isDepth(bimg::TextureFormat::Enum(m_textureFormat) )
-						|| 0 != (m_flags&BGFX_TEXTURE_MSAA_SAMPLE)
-						? WGPUTextureUsage_TextureBinding
-						: 0
-						)
-					| (0 != (m_flags&BGFX_TEXTURE_MSAA_SAMPLE) ? WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst : 0)
+				textureDesc.usage           = transient
+					? WGPUTextureUsage_RenderAttachment
+						| WGPUTextureUsage_TransientAttachment
+					: 0
+						| WGPUTextureUsage_RenderAttachment
+						| WGPUTextureUsage_TextureBinding
+						| (0 != (m_flags&BGFX_TEXTURE_MSAA_SAMPLE) ? WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst : 0)
 					;
 				textureDesc.mipLevelCount   = 1;
 				textureDesc.sampleCount     = m_msaaCount;
@@ -6137,7 +6311,14 @@ WGPU_IMPORT
 					,
 			};
 
-			textureView = WGPU_CHECK(wgpuTextureCreateView(_msaa ? m_textureMsaa : m_texture, &textureViewDesc) );
+			WGPUTexture texture = !_msaa
+				? m_texture
+				: NULL != m_textureMsaaAlt && format != m_fmt
+				? m_textureMsaaAlt
+				: m_textureMsaa
+				;
+
+			textureView = WGPU_CHECK(wgpuTextureCreateView(texture, &textureViewDesc) );
 			s_renderWGPU->m_textureViewStateCache.add(hash, textureView, s_renderWGPU->m_textures.indexOf(*this) );
 		}
 
@@ -6154,6 +6335,7 @@ WGPU_IMPORT
 	{
 		{ WGPUTextureFormat_RGBA8Unorm,     WGPUTextureFormat_BGRA8Unorm     },
 		{ WGPUTextureFormat_RGBA8UnormSrgb, WGPUTextureFormat_BGRA8UnormSrgb },
+		{ WGPUTextureFormat_RGBA16Float,    WGPUTextureFormat_BGRA8Unorm     },
 	};
 
 	WGPUTextureFormat srgbFormat(WGPUTextureFormat _format)
@@ -6166,6 +6348,36 @@ WGPU_IMPORT
 		}
 
 		return _format;
+	}
+
+	struct PresentMode
+	{
+		WGPUPresentMode mode;
+		bool            vsync;
+	};
+
+	static const PresentMode s_presentMode[] =
+	{
+		{ WGPUPresentMode_Fifo,        true  },
+		{ WGPUPresentMode_FifoRelaxed, true  },
+		{ WGPUPresentMode_Immediate,   false },
+		{ WGPUPresentMode_Mailbox,     false },
+	};
+
+	WGPUPresentMode findSurfaceCapsPresentMode(const WGPUSurfaceCapabilities& _surfaceCaps, bool _vsync)
+	{
+		for (const PresentMode& presentMode : s_presentMode)
+		{
+			for (uint32_t ii = 0; ii < _surfaceCaps.presentModeCount && presentMode.vsync == _vsync; ++ii)
+			{
+				if (presentMode.mode == _surfaceCaps.presentModes[ii])
+				{
+					return presentMode.mode;
+				}
+			}
+		}
+
+		return WGPUPresentMode_Fifo;
 	}
 
 	WGPUTextureFormat findSurfaceCapsFormat(const WGPUSurfaceCapabilities& _surfaceCaps, WGPUTextureFormat _requestedFormat)
@@ -6207,6 +6419,7 @@ WGPU_IMPORT
 
 		s_renderWGPU->m_cmd.kick();
 		s_renderWGPU->m_cmd.wait();
+		s_renderWGPU->m_cmd.flush();
 
 		wgpuInstanceProcessEvents(s_renderWGPU->m_instance);
 
@@ -6227,6 +6440,13 @@ WGPU_IMPORT
 
 		WGPUTextureFormat requestedFormat = s_textureFormat[m_desc.formatColor].m_fmt;
 		WGPUTextureFormat format = findSurfaceCapsFormat(surfaceCaps, requestedFormat);
+
+		if (WGPUBackendType_Vulkan == s_renderWGPU->m_backendType
+		&&  WGPUTextureFormat_RGBA16Float == format)
+		{
+			// Dawn Vulkan lists RGBA16Float, but its swap chain requires sRGB nonlinear color space.
+			format = WGPUTextureFormat_Undefined;
+		}
 
 		if (WGPUTextureFormat_Undefined == format)
 		{
@@ -6280,10 +6500,21 @@ WGPU_IMPORT
 			&& 0 != (m_desc.flags & BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER)
 			;
 
-		m_viewFormat = 0 != (m_desc.flags & BGFX_SWAP_CHAIN_SRGB_BACKBUFFER)
+		const bool srgb = 0 != (m_desc.flags & BGFX_SWAP_CHAIN_SRGB_BACKBUFFER);
+
+		if (srgb
+		&&  WGPUTextureFormat_Undefined != findSurfaceCapsFormat(surfaceCaps, srgbFormat(format) ) )
+		{
+			// Dawn Vulkan swap chain doesn't support view formats.
+			format = srgbFormat(format);
+		}
+
+		m_viewFormat = srgb
 			? srgbFormat(format)
 			: format
 			;
+
+		m_vsync = 0 != (s_renderWGPU->m_reset & BGFX_RESET_VSYNC);
 
 		m_surfaceConfig =
 		{
@@ -6302,7 +6533,7 @@ WGPU_IMPORT
 				? WGPUCompositeAlphaMode_Premultiplied
 				: WGPUCompositeAlphaMode_Auto
 				,
-			.presentMode     = WGPUPresentMode_Fifo,
+			.presentMode     = findSurfaceCapsPresentMode(surfaceCaps, m_vsync),
 		};
 
 		WGPU_CHECK(wgpuSurfaceConfigure(m_surface, &m_surfaceConfig) );
@@ -6731,7 +6962,12 @@ WGPU_IMPORT
 
 #if !BX_PLATFORM_EMSCRIPTEN
 		WGPU_CHECK(wgpuSurfacePresent(m_surface) );
-		acquire();
+
+		if (m_vsync != (0 != (s_renderWGPU->m_reset & BGFX_RESET_VSYNC) ) )
+		{
+			m_descPending             = m_desc;
+			m_needToRecreateSwapChain = !configure(m_desc);
+		}
 #endif // !BX_PLATFORM_EMSCRIPTEN
 	}
 
@@ -6774,6 +7010,8 @@ WGPU_IMPORT
 		m_depth = BGFX_INVALID_HANDLE;
 
 		m_needResolve = false;
+		m_resolveArea.clear();
+		m_colorResolveArea.clear();
 
 		uint16_t denseIdx = m_denseIdx;
 		m_denseIdx = UINT16_MAX;
@@ -6831,6 +7069,10 @@ WGPU_IMPORT
 
 				WGPUTextureViewDescriptor msaaViewDesc = textureViewDesc;
 				msaaViewDesc.baseMipLevel = 0;
+				msaaViewDesc.usage        = 0 != (texture.m_flags & BGFX_TEXTURE_RT_TRANSIENT)
+					? WGPUTextureUsage_None
+					: WGPUTextureUsage_RenderAttachment
+					;
 
 				WGPUTexture attachment = isMsaa
 					? (viewFormat != texture.m_fmt && NULL != texture.m_textureMsaaAlt ? texture.m_textureMsaaAlt : texture.m_textureMsaa)
@@ -6885,6 +7127,36 @@ WGPU_IMPORT
 
 	void FrameBufferWGPU::resolve(WGPUCommandEncoder _cmdEncoder)
 	{
+		if (!m_needResolve)
+		{
+			return;
+		}
+
+		m_needResolve = false;
+
+		const Rect rect = m_resolveArea.isZeroArea()
+			? Rect(0, 0, bx::narrowCast<uint16_t>(m_width), bx::narrowCast<uint16_t>(m_height) )
+			: m_resolveArea
+			;
+
+		m_resolveArea.clear();
+
+		const Rect colorRect = m_colorResolveArea;
+		m_colorResolveArea.clear();
+
+		for (uint32_t ii = 0; ii < m_numColorAttachments; ++ii)
+		{
+			const TextureWGPU& texture = s_renderWGPU->m_textures[m_texture[ii].idx];
+
+			if (!colorRect.isZeroArea()
+			&&  NULL != m_resolveView[ii]
+			&&  0 == (texture.m_flags & BGFX_TEXTURE_RT_TRANSIENT)
+			&&  !isIntegerFormat(TextureFormat::Enum(texture.m_textureFormat) ) )
+			{
+				s_renderWGPU->resolveColor(_cmdEncoder, m_texture[ii], m_resolveView[ii], m_colorFormat[ii], colorRect);
+			}
+		}
+
 		for (uint32_t ii = 0; ii < m_numAttachments; ++ii)
 		{
 			const Attachment& at = m_attachment[ii];
@@ -6896,7 +7168,7 @@ WGPU_IMPORT
 				if (NULL != texture.m_textureMsaa
 				&&  bimg::isDepth(bimg::TextureFormat::Enum(texture.m_textureFormat) ) )
 				{
-					s_renderWGPU->resolveDepth(_cmdEncoder, at.handle, at.mip);
+					s_renderWGPU->resolveDepth(_cmdEncoder, at.handle, at.mip, rect);
 				}
 			}
 
@@ -7002,6 +7274,46 @@ WGPU_IMPORT
 	#endif // BX_PLATFORM_EMSCRIPTEN
 	}
 
+	static void queueFlushDoneCb(
+		  WGPUQueueWorkDoneStatus _status
+		, WGPUStringView _message
+		, void* _userdata1
+		, void* _userdata2
+		)
+	{
+		BX_UNUSED(_status, _message, _userdata2);
+		*(bool*)_userdata1 = true;
+	}
+
+	void CommandQueueWGPU::flush()
+	{
+	#if !BX_PLATFORM_EMSCRIPTEN
+		if (NULL == wgpuDeviceTick)
+		{
+			return;
+		}
+
+		bool done = false;
+
+		WGPU_CHECK(wgpuQueueSubmit(m_queue, 0, NULL) );
+		WGPU_CHECK(wgpuQueueOnSubmittedWorkDone(
+			  m_queue
+			, {
+				.nextInChain = NULL,
+				.mode        = WGPUCallbackMode_AllowSpontaneous,
+				.callback    = queueFlushDoneCb,
+				.userdata1   = &done,
+				.userdata2   = NULL,
+			}) );
+
+		while (!done)
+		{
+			// Dawn frees released swap chain only when device tick sees its fence signal.
+			wgpuDeviceTick(s_renderWGPU->m_device);
+		}
+	#endif // !BX_PLATFORM_EMSCRIPTEN
+	}
+
 	void CommandQueueWGPU::frame()
 	{
 		kick();
@@ -7011,7 +7323,18 @@ WGPU_IMPORT
 
 	void CommandQueueWGPU::writeBuffer(WGPUBuffer _buffer, uint64_t _bufferOffset, const void* _data, size_t _size) const
 	{
-		WGPU_CHECK(wgpuQueueWriteBuffer(m_queue, _buffer, _bufferOffset, _data, _size) );
+		const size_t size = _size & ~size_t(7);
+
+		if (0 < size)
+		{
+			WGPU_CHECK(wgpuQueueWriteBuffer(m_queue, _buffer, _bufferOffset, _data, size) );
+		}
+
+		if (size < _size)
+		{
+			// Dawn aborts on writes over 4 MB whose size isn't multiple of 8.
+			WGPU_CHECK(wgpuQueueWriteBuffer(m_queue, _buffer, _bufferOffset + size, (const uint8_t*)_data + size, _size - size) );
+		}
 	}
 
 	void CommandQueueWGPU::writeTexture(const WGPUTexelCopyTextureInfo& _destination, const void* _data, size_t _size, const WGPUTexelCopyBufferLayout& _source, const WGPUExtent3D& _writeSize) const
@@ -8016,8 +8339,13 @@ WGPU_IMPORT
 			renderDocTriggerCapture();
 		}
 
-		for (uint32_t ii = 1, num = m_numWindows; ii < num; ++ii)
+		for (uint32_t ii = 0, num = m_numWindows; ii < num; ++ii)
 		{
+			if (!isValid(m_windows[ii]) )
+			{
+				continue;
+			}
+
 			FrameBufferWGPU& frameBuffer = getFrameBuffer(m_windows[ii]);
 
 			if (frameBuffer.m_swapChain.m_needToRecreateSwapChain)
@@ -8033,7 +8361,7 @@ WGPU_IMPORT
 
 		uint32_t frameQueryIdx = UINT32_MAX;
 
-		frameQueryIdx = m_gpuTimer.begin(BGFX_CONFIG_MAX_VIEWS, _render->m_frameNum);
+		frameQueryIdx = m_gpuTimer.begin(kTimerResultFrame, _render->m_frameNum);
 
 		if (0 < _render->m_iboffset)
 		{
@@ -8240,19 +8568,35 @@ WGPU_IMPORT
 						renderPassEncoder = NULL;
 					}
 
-					if (item > 1)
+					if (viewChanged)
 					{
-						profiler.end();
+						if (item > 1)
+						{
+							profiler.end();
+						}
+
+						profiler.blit(this, bs, view);
+						profiler.begin(view, ViewStatsType::Draw);
+					}
+					else
+					{
+						profiler.setType(ViewStatsType::Draw);
 					}
 
 					submitUniformCache(ucs, view);
+
+					if (bs.hasItem(view)
+					&&  isValid(fbh)
+					&&  m_frameBuffers[fbh.idx].m_needResolve)
+					{
+						m_frameBuffers[fbh.idx].resolve(m_cmd.alloc() );
+					}
+
 					submitBlit(bs, view);
 
 					BGFX_WGPU_PROFILER_END();
 					formatViewName(viewName, _render, view, " ");
 					BGFX_WGPU_PROFILER_BEGIN(view, kColorView);
-
-					profiler.begin(view);
 
 					FrameBufferWGPU& fb = getFrameBuffer(fbh);
 
@@ -8277,6 +8621,22 @@ WGPU_IMPORT
 
 					Rect clippedRect;
 					clippedRect.setIntersect(renderView->m_clippedRect, fbRect);
+					fb.m_resolveArea.expand(clippedRect);
+					fb.m_needResolve = true;
+
+					const bool resolveWhole = false
+						|| NULL == g_colorResolve
+						|| clippedRect.isEqual(fbRect)
+						;
+
+					if (resolveWhole)
+					{
+						fb.m_colorResolveArea.clear();
+					}
+					else
+					{
+						fb.m_colorResolveArea.expand(clippedRect);
+					}
 
 					Rect scissorRect = renderView->m_scissor;
 					scissorRect.intersect(fbRect);
@@ -8313,6 +8673,7 @@ WGPU_IMPORT
 					{
 						WGPUTextureView colorTextureView;
 						WGPUTextureView resolveTextureView;
+						bool transient = false;
 
 						if (isSwapChain)
 						{
@@ -8326,8 +8687,10 @@ WGPU_IMPORT
 						}
 						else
 						{
+							transient = 0 != (m_textures[fb.m_texture[ii].idx].m_flags & BGFX_TEXTURE_RT_TRANSIENT);
+
 							colorTextureView   = fb.m_textureView[ii];
-							resolveTextureView = fb.m_resolveView[ii];
+							resolveTextureView = resolveWhole || transient ? fb.m_resolveView[ii] : NULL;
 						}
 
 						colorAttachment[ii] =
@@ -8336,39 +8699,32 @@ WGPU_IMPORT
 							.view          = colorTextureView,
 							.depthSlice    = isSwapChain ? WGPU_DEPTH_SLICE_UNDEFINED : fb.m_depthSlice[ii],
 							.resolveTarget = resolveTextureView,
-							.loadOp        = true
+							.loadOp        = transient || (true
 								&& clearWhole
 								&& 0 != (BGFX_CLEAR_COLOR & clr.m_flags)
-								&& 0 == (colorSkipMask & (1<<ii) )
+								&& 0 == (colorSkipMask & (1<<ii) ) )
 								? WGPULoadOp_Clear
 								: WGPULoadOp_Load
 								,
-							.storeOp       = WGPUStoreOp_Store,
+							.storeOp       = transient ? WGPUStoreOp_Discard : WGPUStoreOp_Store,
 							.clearValue    = {},
 						};
 
-						if (0 != (BGFX_CLEAR_COLOR_USE_PALETTE & clr.m_flags) )
+						const bool integer = true
+							&& !isSwapChain
+							&& isIntegerFormat(TextureFormat::Enum(m_textures[fb.m_texture[ii].idx].m_textureFormat) )
+							;
+
+						float rgba[4];
+						getClearColor(rgba, clr, _render->m_colorPalette, ii, integer);
+
+						colorAttachment[ii].clearValue =
 						{
-							uint8_t index = (uint8_t)bx::min(BGFX_CONFIG_MAX_COLOR_PALETTE-1, clr.m_index[ii]);
-							const float* rgba = _render->m_colorPalette[index];
-							colorAttachment[ii].clearValue =
-							{
-								.r = rgba[0],
-								.g = rgba[1],
-								.b = rgba[2],
-								.a = rgba[3],
-							};
-						}
-						else
-						{
-							colorAttachment[ii].clearValue =
-							{
-								.r = clr.m_index[0] * 1.0/255.0,
-								.g = clr.m_index[1] * 1.0/255.0,
-								.b = clr.m_index[2] * 1.0/255.0,
-								.a = clr.m_index[3] * 1.0/255.0,
-							};
-						}
+							.r = rgba[0],
+							.g = rgba[1],
+							.b = rgba[2],
+							.a = rgba[3],
+						};
 					}
 
 					const bool stencilRw = hasStencil(TextureFormat::Enum(fb.m_formatDepthStencil) ) && !fb.m_readOnlyStencil;
@@ -8545,7 +8901,23 @@ WGPU_IMPORT
 
 						if (viewChanged)
 						{
+							if (item > 1)
+							{
+								profiler.end();
+							}
+
+							profiler.blit(this, bs, view);
+							profiler.begin(view, ViewStatsType::Compute);
+
 							submitUniformCache(ucs, view);
+
+							if (bs.hasItem(view)
+							&&  isValid(fbh)
+							&&  m_frameBuffers[fbh.idx].m_needResolve)
+							{
+								m_frameBuffers[fbh.idx].resolve(m_cmd.alloc() );
+							}
+
 							submitBlit(bs, view);
 						}
 
@@ -9172,6 +9544,7 @@ WGPU_IMPORT
 				lastFb.resolve(m_cmd.m_commandEncoder);
 			}
 
+			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS);
 			submitBlit(bs, BGFX_CONFIG_MAX_VIEWS);
 
 			m_occlusionQuery.resolve();
@@ -9209,7 +9582,7 @@ WGPU_IMPORT
 		{
 			m_gpuTimer.end(frameQueryIdx);
 
-			const TimerQueryWGPU::Result& result = m_gpuTimer.m_result[BGFX_CONFIG_MAX_VIEWS];
+			const TimerQueryWGPU::Result& result = m_gpuTimer.m_result[kTimerResultFrame];
 			double toGpuMs = 1000.0 / double(m_gpuTimer.m_frequency);
 			elapsedGpuMs   = (result.m_end - result.m_begin) * toGpuMs;
 			maxGpuElapsed  = elapsedGpuMs > maxGpuElapsed ? elapsedGpuMs : maxGpuElapsed;
@@ -9223,7 +9596,7 @@ WGPU_IMPORT
 
 		const int64_t timerFreq = bx::getHPFrequency();
 
-		const TimerQueryWGPU::Result& result = m_gpuTimer.m_result[BGFX_CONFIG_MAX_VIEWS];
+		const TimerQueryWGPU::Result& result = m_gpuTimer.m_result[kTimerResultFrame];
 
 		Stats& perfStats = _render->m_perfStats;
 		perfStats.cpuTimeBegin  = timeBegin;

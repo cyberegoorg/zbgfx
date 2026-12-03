@@ -153,7 +153,7 @@
 		WGPU_IMPORT_FUNC(false, DevicePushErrorScope);                              \
 		WGPU_IMPORT_FUNC(false, DeviceSetLabel);                                    \
 		WGPU_IGNORE_____(false, DeviceSetLoggingCallback);                          \
-		WGPU_IGNORE_____(false, DeviceTick);                                        \
+		WGPU_IMPORT_FUNC(true,  DeviceTick);                                        \
 		WGPU_IGNORE_____(false, DeviceValidateTextureDescriptor);                   \
 		WGPU_IMPORT_FUNC(false, DeviceAddRef);                                      \
 		WGPU_IMPORT_FUNC(false, DeviceRelease);                                     \
@@ -548,7 +548,7 @@ namespace wgpu {
 		uint16_t m_blockSize;
 		uint8_t  m_numPredefined;
 		uint8_t  m_numAttrs;
-		uint8_t  m_numInstanceData;
+		uint8_t  m_instanceLocation[BGFX_CONFIG_MAX_INSTANCE_DATA_COUNT];
 		uint8_t  m_outputMask;
 
 		ShaderBinding m_shaderBinding[BGFX_CONFIG_MAX_TEXTURE_SAMPLERS];
@@ -687,6 +687,7 @@ namespace wgpu {
 			, m_formatDepthStencil(uint8_t(TextureFormat::Count) )
 			, m_readable(false)
 			, m_premultipliedAlpha(false)
+			, m_vsync(false)
 			, m_needToRecreateSwapChain(false)
 		{
 			bx::memSet(&m_descPending, 0, sizeof(m_descPending) );
@@ -719,6 +720,7 @@ namespace wgpu {
 		uint8_t m_formatDepthStencil;
 		bool m_readable;
 		bool m_premultipliedAlpha;
+		bool m_vsync;
 		bool m_needToRecreateSwapChain;
 	};
 
@@ -738,6 +740,8 @@ namespace wgpu {
 			, m_needPresent(false)
 			, m_needResolve(false)
 		{
+			m_resolveArea.clear();
+			m_colorResolveArea.clear();
 		}
 
 		void create(uint8_t _num, const Attachment* _attachment);
@@ -772,6 +776,9 @@ namespace wgpu {
 		bool m_readOnlyDepth;
 		bool m_readOnlyStencil;
 
+		Rect m_resolveArea;
+		Rect m_colorResolveArea;
+
 		uint16_t m_denseIdx;
 		uint8_t m_numColorAttachments;
 		uint8_t m_numAttachments;
@@ -801,6 +808,7 @@ namespace wgpu {
 		WGPUCommandEncoder alloc();
 		void kick();
 		void wait();
+		void flush();
 		void frame();
 
 		void writeBuffer(WGPUBuffer _buffer, uint64_t _bufferOffset, const void* _data, size_t _size) const;

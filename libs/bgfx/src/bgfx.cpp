@@ -9,6 +9,7 @@
 #include <bgfx/embedded_shader.h>
 #include <bx/file.h>
 #include <bx/mutex.h>
+#include <bx/pixelformat.h>
 #include <bx/superluminal.h>
 
 #include "topology.h"
@@ -488,6 +489,14 @@ namespace bgfx
 #	include "cs_blit_buffer_to_texture_uint.bin.h"
 #endif // BGFX_CONFIG_BLIT_FALLBACK
 
+#if BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+#	include "fs_resolve_color.bin.h"
+#endif // BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+
+#if BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
+#	include "fs_upload_depth.bin.h"
+#endif // BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
+
 	static const EmbeddedShader s_embeddedShaders[] =
 	{
 #if BGFX_CONFIG_DEBUG_TEXT
@@ -525,6 +534,14 @@ namespace bgfx
 		BGFX_EMBEDDED_SHADER(cs_blit_texture_to_buffer_uint),
 		BGFX_EMBEDDED_SHADER(cs_blit_buffer_to_texture_uint),
 #endif // BGFX_CONFIG_BLIT_FALLBACK
+
+#if BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+		BGFX_EMBEDDED_SHADER(fs_resolve_color),
+#endif // BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+
+#if BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
+		BGFX_EMBEDDED_SHADER(fs_upload_depth),
+#endif // BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
 
 		BGFX_EMBEDDED_SHADER_END()
 	};
@@ -1188,6 +1205,94 @@ namespace bgfx
 		}
 	}
 
+	ColorResolve* g_colorResolve = NULL;
+
+#if BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+	void ColorResolve::init()
+	{
+		BGFX_CHECK_API_THREAD();
+
+		const RendererType::Enum rendererType = g_caps.rendererType;
+
+		if (RendererType::WebGPU == rendererType)
+		{
+			ShaderHandle vsh = createEmbeddedShader(s_embeddedShaders, rendererType, "vs_resolve_depth");
+			ShaderHandle fsh = createEmbeddedShader(s_embeddedShaders, rendererType, "fs_resolve_color");
+			BX_ASSERT(isValid(vsh) && isValid(fsh), "Failed to create color resolve embedded shader.");
+
+			m_program = createProgram(vsh, fsh, true);
+			BX_ASSERT(isValid(m_program), "Failed to create color resolve program.");
+
+			g_colorResolve = this;
+		}
+	}
+
+	void ColorResolve::shutdown()
+	{
+		BGFX_CHECK_API_THREAD();
+
+		g_colorResolve = NULL;
+
+		if (isValid(m_program) )
+		{
+			destroy(m_program);
+			m_program = BGFX_INVALID_HANDLE;
+		}
+	}
+#else
+	void ColorResolve::init()
+	{
+	}
+
+	void ColorResolve::shutdown()
+	{
+	}
+#endif // BGFX_CONFIG_COLOR_RESOLVE_FALLBACK
+
+	DepthUpload* g_depthUpload = NULL;
+
+#if BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
+	void DepthUpload::init()
+	{
+		BGFX_CHECK_API_THREAD();
+
+		const RendererType::Enum rendererType = g_caps.rendererType;
+
+		if (RendererType::WebGPU == rendererType)
+		{
+			ShaderHandle vsh = createEmbeddedShader(s_embeddedShaders, rendererType, "vs_resolve_depth");
+			ShaderHandle fsh = createEmbeddedShader(s_embeddedShaders, rendererType, "fs_upload_depth");
+			BX_ASSERT(isValid(vsh) && isValid(fsh), "Failed to create depth upload embedded shader.");
+
+			m_program = createProgram(vsh, fsh, true);
+			BX_ASSERT(isValid(m_program), "Failed to create depth upload program.");
+
+			g_depthUpload = this;
+		}
+	}
+
+	void DepthUpload::shutdown()
+	{
+		BGFX_CHECK_API_THREAD();
+
+		g_depthUpload = NULL;
+
+		if (isValid(m_program) )
+		{
+			destroy(m_program);
+			m_program = BGFX_INVALID_HANDLE;
+		}
+	}
+#else
+	void DepthUpload::init()
+	{
+	}
+
+	void DepthUpload::shutdown()
+	{
+	}
+#endif // BGFX_CONFIG_DEPTH_UPLOAD_FALLBACK
+
 #if BGFX_CONFIG_VIDEO
 	VideoDecode* g_videoDecode = NULL;
 
@@ -1602,7 +1707,7 @@ namespace bgfx
 		}
 
 		++m_numSubmitted;
-		markViewUsed(_id);
+		markViewUsed(_id, ViewStatsType::Draw);
 
 		UniformBuffer* uniformBuffer = m_frame->m_uniformBuffer[m_uniformIdx];
 		m_uniformEnd = uniformBuffer->getPos();
@@ -1709,7 +1814,7 @@ namespace bgfx
 		}
 
 		++m_numSubmitted;
-		markViewUsed(_id);
+		markViewUsed(_id, ViewStatsType::Compute);
 
 		UniformBuffer* uniformBuffer = m_frame->m_uniformBuffer[m_uniformIdx];
 		m_uniformEnd = uniformBuffer->getPos();
@@ -1762,7 +1867,7 @@ namespace bgfx
 			return;
 		}
 
-		markViewUsed(_id);
+		markViewUsed(_id, ViewStatsType::Blit);
 
 		BlitItem& bi = m_frame->m_blitItem[blitItemIdx];
 		bi = _blit;
@@ -2229,6 +2334,16 @@ namespace bgfx
 		}
 
 		BX_TRACE("");
+		BX_TRACE("Supported swap chain color spaces:");
+		for (uint32_t ii = 0; ii < ColorSpace::Count; ++ii)
+		{
+			BX_TRACE("\t[%c] %s"
+				, g_caps.colorSpace[ii] ? 'x' : ' '
+				, getName(ColorSpace::Enum(ii) )
+				);
+		}
+
+		BX_TRACE("");
 		BX_TRACE("NDC depth [%d, 1], origin %s left."
 			, g_caps.homogeneousDepth ? -1 : 0
 			, g_caps.originBottomLeft ? "bottom" : "top"
@@ -2245,12 +2360,13 @@ namespace bgfx
 		BX_UNUSED(reset, flags, msaa);
 
 		BX_TRACE("Reset back-buffer swap chain:");
-		BX_TRACE("\t%dx%d, formatColor: %s, formatDepthStencil: %s, numBackBuffers: %d, maxFrameLatency: %d"
+		BX_TRACE("\t%dx%d, formatColor: %s, colorSpace: %s, formatDepthStencil: %s, numBackBuffers: %d, maxFrameLatency: %d"
 			, _swapChain.width
 			, _swapChain.height
 			, TextureFormat::Count == _swapChain.formatColor
 				? "*default*"
 				: bimg::getName(bimg::TextureFormat::Enum(_swapChain.formatColor) )
+			, getName(_swapChain.colorSpace)
 			, TextureFormat::Count == _swapChain.formatDepthStencil
 				? "*default*"
 				: bimg::getName(bimg::TextureFormat::Enum(_swapChain.formatDepthStencil) )
@@ -2357,6 +2473,22 @@ namespace bgfx
 	const char* getName(TextureFormat::Enum _fmt)
 	{
 		return bimg::getName(bimg::TextureFormat::Enum(_fmt));
+	}
+
+	static const char* s_colorSpaceName[] =
+	{
+		"sRGB",
+		"Display P3",
+		"scRGB",
+		"BT.2100 PQ",
+		"BT.2100 HLG",
+		"*default*",
+	};
+	static_assert(BX_COUNTOF(s_colorSpaceName) == ColorSpace::Count+1);
+
+	const char* getName(ColorSpace::Enum _colorSpace)
+	{
+		return s_colorSpaceName[bx::min<uint32_t>(_colorSpace, ColorSpace::Count)];
 	}
 
 	const char* getName(UniformHandle _handle)
@@ -2667,6 +2799,7 @@ namespace bgfx
 			);
 
 		m_init.swapChain.formatColor = formatColor;
+		m_init.swapChain.colorSpace  = checkSwapChainColorSpace(m_init.swapChain.colorSpace);
 
 		dumpCaps();
 
@@ -2675,6 +2808,8 @@ namespace bgfx
 		m_mipGen.init();
 		m_blitFallback.init();
 		m_depthResolve.init();
+		m_colorResolve.init();
+		m_depthUpload.init();
 		m_videoDecode.init();
 
 		transientAddChunk(m_submit->m_transientVb, _init.limits.minTransientVbSize, false);
@@ -2714,6 +2849,8 @@ namespace bgfx
 		m_clearQuad.shutdown();
 		m_mipGen.shutdown();
 		m_depthResolve.shutdown();
+		m_colorResolve.shutdown();
+		m_depthUpload.shutdown();
 		m_blitFallback.shutdown();
 		m_videoDecode.shutdown();
 		frame();
@@ -3014,8 +3151,7 @@ namespace bgfx
 		if (0 != (_flags & BGFX_FRAME_DISCARD) )
 		{
 			m_submit->m_numRenderItems = 0;
-			m_submit->m_numUsedViews   = 0;
-			bx::memSet(m_submit->m_viewUsed, 0, sizeof(m_submit->m_viewUsed) );
+			m_submit->resetUsedViews();
 		}
 
 		m_submit->m_capture = 0 != (_flags & BGFX_FRAME_DEBUG_CAPTURE);
@@ -3084,26 +3220,29 @@ namespace bgfx
 
 	void Context::collectSubmitViewUsed()
 	{
-		bx::memSet(m_submit->m_viewUsed, 0, sizeof(m_submit->m_viewUsed) );
+		uint64_t used[ViewStatsType::Count][kViewUsedWords] = {};
+
+		const auto collect = [&](const EncoderImpl& _encoder)
+		{
+			for (uint32_t type = 0; type < ViewStatsType::Count; ++type)
+			{
+				for (uint32_t ww = 0; ww < kViewUsedWords; ++ww)
+				{
+					used[type][ww] |= _encoder.m_viewUsed[type][ww];
+				}
+			}
+		};
 
 #if BGFX_CONFIG_MULTITHREADED
 		for (uint16_t idx = m_encoderHandle->findFirst(); bx::kInvalidHandle != idx; idx = m_encoderHandle->findNext(idx) )
 		{
-			const uint64_t* src = m_encoder[idx].m_viewUsed;
-
-			for (uint32_t ww = 0; ww < kViewUsedWords; ++ww)
-			{
-				m_submit->m_viewUsed[ww] |= src[ww];
-			}
+			collect(m_encoder[idx]);
 		}
 #else
-		for (uint32_t ww = 0; ww < kViewUsedWords; ++ww)
-		{
-			m_submit->m_viewUsed[ww] |= m_encoder[0].m_viewUsed[ww];
-		}
+		collect(m_encoder[0]);
 #endif // BGFX_CONFIG_MULTITHREADED
 
-		m_submit->collectUsedViews();
+		m_submit->collectUsedViews(used);
 	}
 
 	void Context::resolveDynamicBuffers()
@@ -3234,8 +3373,120 @@ namespace bgfx
 		m_movedDynamicIndexBuffers.clear();
 	}
 
+	void Context::checkFragData()
+	{
+		static const char* s_fragDataType[] =
+		{
+			"none",
+			"float",
+			"int",
+			"uint",
+		};
+		static_assert(FragDataType::Count == BX_COUNTOF(s_fragDataType) );
+
+		const FrameArenaT<uint64_t, kDrawCallBlock>& submitKeys = m_submit->m_submitKeys;
+
+		uint32_t last = UINT32_MAX;
+
+		for (uint32_t ii = 0, num = m_submit->m_numRenderItems; ii < num; ++ii)
+		{
+			const uint64_t encodedKey = submitKeys[ii];
+
+			SortKey key;
+			if (key.decode(encodedKey, m_viewRemap) )
+			{
+				continue;
+			}
+
+			const ViewId   view = SortKey::decodeView(encodedKey);
+			const uint32_t curr = uint32_t(view)<<16 | key.m_program.idx;
+
+			if (curr == last
+			||  !m_programHandle.isValid(key.m_program.idx) )
+			{
+				continue;
+			}
+
+			last = curr;
+
+			const ShaderHandle fsh = m_programRef[key.m_program.idx].m_fsh;
+			const uint32_t fragData = isValid(fsh)
+				? m_shaderRef[fsh.idx].m_hashOut
+				: 0
+				;
+
+			if (0 == (kFragDataValid & fragData) )
+			{
+				continue;
+			}
+
+			const FrameBufferHandle fbh = m_view.get(view).m_fbh;
+			const bool backBuffer = false
+				|| !isValid(fbh)
+				|| !m_frameBufferHandle.isValid(fbh.idx)
+				|| m_frameBufferRef[fbh.idx].m_window
+				;
+
+			uint32_t attachment = backBuffer ? encodeFragData(0, FragDataType::Float) : 0;
+
+			if (!backBuffer)
+			{
+				uint32_t color = 0;
+
+				for (const TextureHandle th : m_frameBufferRef[fbh.idx].un.m_th)
+				{
+					if (!isValid(th) )
+					{
+						break;
+					}
+
+					const TextureRef& tr = m_textureRef[th.idx];
+
+					if (tr.isDepth() )
+					{
+						continue;
+					}
+
+					const bx::EncodingType::Enum encoding = bx::EncodingType::Enum(bimg::getBlockInfo(bimg::TextureFormat::Enum(tr.m_format) ).encoding);
+
+					attachment |= encodeFragData(color++
+						, bx::EncodingType::Int  == encoding ? FragDataType::Int
+						: bx::EncodingType::Uint == encoding ? FragDataType::Uint
+						:                                      FragDataType::Float
+						);
+				}
+			}
+
+			for (uint32_t jj = 0; jj < kFragDataMaxNum; ++jj)
+			{
+				const FragDataType::Enum src = getFragDataType(fragData,   jj);
+				const FragDataType::Enum dst = getFragDataType(attachment, jj);
+				BX_UNUSED(src, dst);
+
+				BX_ASSERT(false
+					|| FragDataType::None == src
+					|| FragDataType::None == dst
+					|| src == dst
+					, "View %d, program %d: gl_FragData[%d] is %s, but frame buffer attachment is %s."
+					, view
+					, key.m_program.idx
+					, jj
+					, s_fragDataType[src]
+					, s_fragDataType[dst]
+					);
+			}
+		}
+	}
+
 	void Context::swap()
 	{
+		if (BX_ENABLED(BGFX_CONFIG_DEBUG)
+		&&  m_init.debug
+		&&  0 != (m_init.diagnostics & BGFX_DIAGNOSTIC_DRAW_VALIDATION) )
+		{
+			checkFragData();
+		}
+
 		resolveDynamicBuffers();
 		patchMovedDynamicBuffers();
 		freeDynamicBuffers();
@@ -3245,8 +3496,8 @@ namespace bgfx
 		m_submit->m_debug            = m_debug;
 		m_submit->m_debugFrameBuffer = m_debugFrameBuffer;
 		m_submit->m_debugTextScale   = m_debugTextScale;
-		m_submit->m_perfStats.numViews = 0;
-		m_submit->reserveViewStats(0 != (m_debug & BGFX_DEBUG_PROFILER), m_submit->m_numUsedViews);
+		m_submit->m_perfStats.numViewStats = 0;
+		m_submit->reserveViewStats(0 != (m_debug & BGFX_DEBUG_PROFILER), m_submit->m_numUsedViewStats);
 
 		{
 			// Renderer writes latency stats only when driver returns a report.
@@ -4601,6 +4852,7 @@ namespace bgfx
 		, height(0)
 		, flags(BGFX_SWAP_CHAIN_NONE)
 		, formatColor(TextureFormat::Count)
+		, colorSpace(ColorSpace::Count)
 		, formatDepthStencil(TextureFormat::Count)
 		, depth(BGFX_INVALID_HANDLE)
 		, numBackBuffers(0)
@@ -4708,6 +4960,7 @@ namespace bgfx
 		}
 
 		bx::memSet(&g_caps, 0, sizeof(g_caps) );
+		g_caps.colorSpace[ColorSpace::Srgb] = true;
 		g_caps.limits.maxDrawCalls = BX_ENABLED(BGFX_CONFIG_DYNAMIC_FRAME_STORAGE)
 			? BGFX_CONFIG_MAX_DRAW_CALLS
 			: init.limits.numDrawCalls
@@ -7287,6 +7540,7 @@ namespace bgfx
 			, _desc.width
 			, _desc.height
 			);
+		BX_ASSERT(_desc.colorSpace <= ColorSpace::Count, "Invalid swap chain color space %d.", _desc.colorSpace);
 		BX_ASSERT(_desc.formatColor == TextureFormat::Count || bimg::isColor(bimg::TextureFormat::Enum(_desc.formatColor) )
 			, "Invalid texture format for color (%s)."
 			, bimg::getName(bimg::TextureFormat::Enum(_desc.formatColor) )

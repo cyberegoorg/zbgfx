@@ -230,6 +230,8 @@
 			VK_IMPORT_DEVICE_FUNC(true,  vkCmdBeginDebugUtilsLabelEXT);               \
 			VK_IMPORT_DEVICE_FUNC(true,  vkCmdEndDebugUtilsLabelEXT);                 \
 			VK_IMPORT_DEVICE_FUNC(true,  vkCmdInsertDebugUtilsLabelEXT);              \
+			/* VK_KHR_create_renderpass2 */                                           \
+			VK_IMPORT_DEVICE_FUNC(true,  vkCreateRenderPass2KHR);                     \
 			/* VK_KHR_draw_indirect_count */                                          \
 			VK_IMPORT_DEVICE_FUNC(true,  vkCmdDrawIndirectCountKHR);                  \
 			VK_IMPORT_DEVICE_FUNC(true,  vkCmdDrawIndexedIndirectCountKHR);           \
@@ -643,7 +645,7 @@ VK_DESTROY_FUNC(DescriptorSet);
 		uint16_t m_size;
 		uint8_t m_numPredefined;
 		uint8_t m_numAttrs;
-		uint8_t m_numInstanceData;
+		uint8_t m_instanceLocation[BGFX_CONFIG_MAX_INSTANCE_DATA_COUNT];
 
 		BindInfo m_bindInfo[BGFX_CONFIG_MAX_TEXTURE_SAMPLERS];
 
@@ -770,7 +772,7 @@ VK_DESTROY_FUNC(DescriptorSet);
 		void destroy();
 		uint32_t pitch(uint8_t _mip = 0) const;
 		uint32_t stagingSize(VkImageAspectFlags _aspect, uint8_t _mip = 0) const;
-		void copyImageToBuffer(VkCommandBuffer _commandBuffer, VkBuffer _buffer, VkImageLayout _layout, VkImageAspectFlags _aspect, uint16_t _layer = 0, uint8_t _mip = 0) const;
+		void copyImageToBuffer(VkCommandBuffer _commandBuffer, VkBuffer _buffer, VkImageLayout _layout, VkImageAspectFlags _aspect, uint16_t _layer = 0, uint8_t _mip = 0, uint16_t _slice = 0) const;
 		void readback(const DeviceMemoryAllocationVK& _memory, void* _data, VkImageAspectFlags _aspect, uint8_t _mip = 0) const;
 
 		VkImage  m_image;
@@ -807,7 +809,7 @@ VK_DESTROY_FUNC(DescriptorSet);
 
 		void update(VkCommandBuffer _commandBuffer, uint8_t _side, uint8_t _mip, const Rect& _rect, uint16_t _z, uint16_t _depth, uint16_t _pitch, const Memory* _mem);
 		void clear(VkCommandBuffer _commandBuffer, uint8_t _mip, uint8_t _numMips, uint16_t _layer, uint16_t _numLayers);
-		void resolve(VkCommandBuffer _commandBuffer, uint8_t _resolve, uint32_t _layer, uint32_t _numLayers, uint32_t _mip);
+		void resolve(VkCommandBuffer _commandBuffer, uint8_t _resolve, uint32_t _layer, uint32_t _numLayers, uint32_t _mip, const Rect& _rect, bool _resolved = false);
 
 		void copyBufferToTexture(VkCommandBuffer _commandBuffer, VkBuffer _stagingBuffer, uint32_t _bufferImageCopyCount, VkBufferImageCopy* _bufferImageCopy);
 		void setState(VkCommandBuffer _commandBuffer, VkImageLayout _newImageLayout, bool _singleMsaaImage = false);
@@ -816,7 +818,7 @@ VK_DESTROY_FUNC(DescriptorSet);
 
 		VkFormat getViewFormat(uint32_t _flags, uint32_t _bit) const;
 
-		void resolveRenderPass(VkCommandBuffer _commandBuffer, VkFormat _format, uint32_t _layer, uint32_t _numLayers, uint32_t _mip);
+		void resolveRenderPass(VkCommandBuffer _commandBuffer, VkFormat _format, uint32_t _layer, uint32_t _numLayers, uint32_t _mip, const Rect& _rect);
 
 		void*    m_directAccessPtr;
 		uint64_t m_flags;
@@ -968,9 +970,17 @@ VK_DESTROY_FUNC(DescriptorSet);
 			, m_nwh(NULL)
 			, m_needPresent(false)
 			, m_needResolve(false)
+			, m_resolved(0)
 			, m_framebuffer(VK_NULL_HANDLE)
 			, m_currentFramebuffer(VK_NULL_HANDLE)
+			, m_numResolveFramebuffers(0)
 		{
+			m_resolveArea.clear();
+
+			for (uint32_t ii = 0; ii < BX_COUNTOF(m_resolveImageViews); ++ii)
+			{
+				m_resolveImageViews[ii] = VK_NULL_HANDLE;
+			}
 		}
 
 		void create(uint8_t _num, const Attachment* _attachment);
@@ -982,7 +992,9 @@ VK_DESTROY_FUNC(DescriptorSet);
 		void preReset();
 		void postReset();
 
-		VkRenderPass getRenderPass(uint16_t _clearFlags) const;
+		VkRenderPass getRenderPass(uint16_t _clearFlags, uint16_t _resolve = 0) const;
+
+		VkFramebuffer getFramebuffer(uint16_t _resolve);
 
 		void resolve();
 
@@ -1006,11 +1018,13 @@ VK_DESTROY_FUNC(DescriptorSet);
 		uint8_t  m_num;
 		uint8_t  m_numTh;
 		Attachment m_attachment[BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS];
+		Rect m_resolveArea;
 
 		SwapChainVK m_swapChain;
 		void* m_nwh;
 		bool  m_needPresent;
 		bool  m_needResolve;
+		uint16_t m_resolved;
 
 		VkImageView   m_textureImageViews[BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS];
 		VkFramebuffer m_framebuffer;
@@ -1019,6 +1033,16 @@ VK_DESTROY_FUNC(DescriptorSet);
 		MsaaSamplerVK m_sampler;
 
 		VkFramebuffer m_currentFramebuffer;
+
+		struct ResolveFramebuffer
+		{
+			VkFramebuffer m_framebuffer;
+			uint16_t      m_resolve;
+		};
+
+		VkImageView        m_resolveImageViews[BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS];
+		ResolveFramebuffer m_resolveFramebuffer[4];
+		uint8_t            m_numResolveFramebuffers;
 	};
 
 	struct CommandQueueVK
