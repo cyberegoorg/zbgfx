@@ -16,7 +16,6 @@ pub const CAllocVtblT = extern struct {
     realloc: *const fn (_this: *CAllocInterfaceT, _ptr: [*c]u8, _size: usize, _align: usize, _file: [*:0]const u8, _line: u32) callconv(.c) [*c]u8,
 };
 
-// FIXME: Need fix bad alignment.
 pub const ZigAllocatorVtbl = extern struct {
     fn realloc(_this: *CAllocInterfaceT, _ptr: [*c]u8, _size: usize, _align: usize, _file: [*:0]const u8, _line: u32) callconv(.c) [*c]u8 {
         var self: *ZigAllocator = @ptrCast(_this);
@@ -190,6 +189,8 @@ test "zig allocator" {
 pub const VaList = extern struct { _: *anyopaque }; // dirty&tricky is your best firends.
 //
 
+pub const JobFn = fn (begin: u32, end: u32, userdata: *anyopaque) callconv(.c) void;
+
 pub const CCallbackInterfaceT = extern struct { vtable: *const CCallbackVtblT };
 pub const CCallbackVtblT = extern struct {
     fatal: *const fn (_this: *CCallbackInterfaceT, _filePath: [*:0]const u8, _line: u16, _code: bgfx.Fatal, c_str: [*:0]const u8) callconv(.c) void,
@@ -204,6 +205,7 @@ pub const CCallbackVtblT = extern struct {
     capture_begin: *const fn (_this: *CCallbackInterfaceT, _width: u32, _height: u32, _pitch: u32, _format: bgfx.TextureFormat, _yflip: bool) callconv(.c) void,
     capture_end: *const fn (_this: *CCallbackInterfaceT) callconv(.c) void,
     capture_frame: *const fn (_this: *CCallbackInterfaceT, _data: [*c]u8, _size: u32) callconv(.c) void,
+    parallel_for: *const fn (_this: *CCallbackInterfaceT, num: u32, grain: u32, fce: *const JobFn, user_data: [*c]u8) callconv(.c) void,
 };
 
 pub const DefaultZigCallbackVTable = struct {
@@ -288,6 +290,12 @@ pub const DefaultZigCallbackVTable = struct {
         _ = _size;
     }
 
+    pub fn parallel_for(_this: *CCallbackInterfaceT, num: u32, grain: u32, fce: *const JobFn, user_data: [*c]u8) callconv(.c) void {
+        _ = _this;
+        _ = grain;
+        fce(0, num, user_data);
+    }
+
     pub fn toVtbl() Self.CCallbackVtblT {
         return Self.CCallbackVtblT{
             .fatal = @This().fatal,
@@ -302,6 +310,7 @@ pub const DefaultZigCallbackVTable = struct {
             .capture_begin = @This().capture_begin,
             .capture_end = @This().capture_end,
             .capture_frame = @This().capture_frame,
+            .parallel_for = @This().parallel_for,
         };
     }
 };

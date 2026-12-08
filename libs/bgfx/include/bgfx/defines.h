@@ -15,7 +15,7 @@
 #ifndef BGFX_DEFINES_H_HEADER_GUARD
 #define BGFX_DEFINES_H_HEADER_GUARD
 
-#define BGFX_API_VERSION UINT32_C(174)
+#define BGFX_API_VERSION UINT32_C(175)
 
 /**
  * Color RGB/alpha/depth write. When it's not specified write will be disabled.
@@ -629,9 +629,11 @@
 #define BGFX_PCI_ID_APPLE                         UINT16_C(0x106b) //!< Apple adapter.
 #define BGFX_PCI_ID_ARM                           UINT16_C(0x13b5) //!< ARM adapter.
 #define BGFX_PCI_ID_GOOGLE                        UINT16_C(0x1ae0) //!< Google adapter.
+#define BGFX_PCI_ID_IMAGINATION                   UINT16_C(0x1010) //!< Imagination adapter.
 #define BGFX_PCI_ID_INTEL                         UINT16_C(0x8086) //!< Intel adapter.
 #define BGFX_PCI_ID_MICROSOFT                     UINT16_C(0x1414) //!< Microsoft adapter.
 #define BGFX_PCI_ID_NVIDIA                        UINT16_C(0x10de) //!< NVIDIA adapter.
+#define BGFX_PCI_ID_QUALCOMM                      UINT16_C(0x5143) //!< Qualcomm adapter.
 
 #define BGFX_CUBE_MAP_POSITIVE_X                  UINT8_C(0x00) //!< Cubemap +x.
 #define BGFX_CUBE_MAP_NEGATIVE_X                  UINT8_C(0x01) //!< Cubemap -x.
