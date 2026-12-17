@@ -391,6 +391,7 @@ typedef enum bgfx_video_codec
     BGFX_VIDEO_CODEC_H264,                    /** ( 0) H.264 / AVC.                   */
     BGFX_VIDEO_CODEC_H265,                    /** ( 1) H.265 / HEVC.                  */
     BGFX_VIDEO_CODEC_AV1,                     /** ( 2) AV1.                           */
+    BGFX_VIDEO_CODEC_VP9,                     /** ( 3) VP9.                           */
 
     BGFX_VIDEO_CODEC_COUNT
 
@@ -481,7 +482,7 @@ typedef enum bgfx_view_stats_type
 } bgfx_view_stats_type_t;
 
 /**
- * GPU memory types (`Stats::memoryUsed`):
+ * GPU memory types (`Stats::gpuMemoryUsedByType`):
  *
  */
 typedef enum bgfx_memory_type
@@ -1214,7 +1215,7 @@ typedef struct bgfx_video_decoder_init_s
 {
     uint32_t             magic;              /** Structure magic. Must be `BX_MAKEFOURCC('V', 'D', 'I', 0x0)`. */
     bgfx_video_codec_t   codec;              /** Video codec. See: `VideoCodec::Enum`.    */
-    const uint8_t*       parameterSets;      /** Codec parameter sets (Annex B for H.264/H.265, OBUs for AV1). */
+    const uint8_t*       parameterSets;      /** Codec parameter sets (Annex B for H.264/H.265, OBUs for AV1, a key frame for VP9). */
     uint32_t             parameterSetsSize;  /** Parameter sets size in bytes.            */
     
     /**
@@ -1327,6 +1328,7 @@ typedef struct bgfx_view_stats_s
     int64_t              gpuTimeBegin;       /** GPU begin time.                          */
     int64_t              gpuTimeEnd;         /** GPU end time.                            */
     uint32_t             gpuFrameNum;        /** Frame which generated gpuTimeBegin, gpuTimeEnd. */
+    uint32_t             numCalls;           /** Number of blits, compute dispatches or draw calls submitted to the view, by type. */
 
 } bgfx_view_stats_t;
 
@@ -1396,13 +1398,9 @@ typedef struct bgfx_stats_s
     uint16_t             numUniforms;        /** Number of used uniforms.                 */
     uint16_t             numVertexBuffers;   /** Number of used vertex buffers.           */
     uint16_t             numVertexLayouts;   /** Number of used vertex layouts.           */
-    int64_t              textureMemoryUsed;  /** Estimate of texture memory used.         */
-    int64_t              rtMemoryUsed;       /** Estimate of render target memory used.   */
     int32_t              transientVbUsed;    /** Amount of transient vertex buffer used.  */
     int32_t              transientIbUsed;    /** Amount of transient index buffer used.   */
     uint32_t             numPrims[BGFX_TOPOLOGY_COUNT]; /** Number of primitives rendered.           */
-    int64_t              gpuMemoryMax;       /** Maximum available GPU memory for application. */
-    int64_t              gpuMemoryUsed;      /** Amount of GPU memory used by the application. */
     uint16_t             width;              /** Backbuffer width in pixels.              */
     uint16_t             height;             /** Backbuffer height in pixels.             */
     uint16_t             textWidth;          /** Debug text width in characters.          */
@@ -1432,13 +1430,24 @@ typedef struct bgfx_stats_s
      * the renderer needed where it aliases them, else an estimate.
      */
     int64_t              transientTextureMemoryAliased;
+    int64_t              gpuMemoryMax;       /** Maximum available GPU memory for application. */
+    int64_t              gpuMemoryUsed;      /** Amount of GPU memory used by the application. */
     
     /**
      * GPU memory allocated, by type (`bgfx::MemoryType`): what the
      * renderer allocated where it reports it, else an estimate
      * (textures and render targets) or -INT64_MAX (not reported).
      */
-    int64_t              memoryUsed[BGFX_MEMORY_TYPE_COUNT];
+    int64_t              gpuMemoryUsedByType[BGFX_MEMORY_TYPE_COUNT];
+    
+    /**
+     * GPU memory allocated but used by no resource, kept for reuse:
+     * free space in the renderer's memory pools and freed
+     * allocations it caches. Part of `gpuMemoryUsed`; new resources
+     * take it before the renderer allocates more. -INT64_MAX where
+     * the renderer does not report it.
+     */
+    int64_t              gpuMemoryReusable;
 
 } bgfx_stats_t;
 

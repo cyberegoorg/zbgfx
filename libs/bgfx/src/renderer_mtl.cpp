@@ -660,16 +660,17 @@ BX_PRAGMA_DIAGNOSTIC_POP();
 					;
 			}
 
-			if (true
-			&&  storage
-			&&  MTL::ReadWriteTextureTierNone != tfi.rwTier
-			&&  tfi.rwTier <= m_rwTier
-			   )
+			if (storage)
 			{
-				caps |= 0
-					| BGFX_CAPS_FORMAT_TEXTURE_IMAGE_READ
-					| BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE
-					;
+				caps |= BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE;
+
+				if (true
+				&&  MTL::ReadWriteTextureTierNone != tfi.rwTier
+				&&  tfi.rwTier <= m_rwTier
+				   )
+				{
+					caps |= BGFX_CAPS_FORMAT_TEXTURE_IMAGE_READ;
+				}
 			}
 			else if (TextureFormat::RG11B10F == _fmt)
 			{
@@ -6418,6 +6419,8 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		const TextureFormat::Enum formatDepthStencil = _desc.formatDepthStencil;
 
 		m_colorFormat = formatColor;
+		m_width       = _desc.width;
+		m_height      = _desc.height;
 
 		const int32_t sampleCount = s_msaa[(_desc.flags & BGFX_SWAP_CHAIN_MSAA_MASK)>>BGFX_SWAP_CHAIN_MSAA_SHIFT];
 
@@ -6612,7 +6615,22 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		{
 			const bool occluded = isWindowOccluded(m_nwh);
 
+			const CGSize size = m_metalLayer->drawableSize();
+
+			if (uint32_t(size.width)  != m_width
+			||  uint32_t(size.height) != m_height)
+			{
+				m_metalLayer->setDrawableSize(CGSizeMake(m_width, m_height) );
+			}
+
 			m_drawable = occluded ? NULL : m_metalLayer->nextDrawable();
+
+			if (NULL != m_drawable
+			&& (m_drawable->texture()->width()  != m_width
+			||  m_drawable->texture()->height() != m_height) )
+			{
+				m_drawable = NULL;
+			}
 
 			if (m_drawable != NULL)
 			{
@@ -6626,8 +6644,8 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				desc->setTextureType(MTL::TextureType2D);
 
 				desc->setPixelFormat(m_metalLayer->pixelFormat() );
-				desc->setWidth(m_metalLayer->drawableSize().width);
-				desc->setHeight(m_metalLayer->drawableSize().height);
+				desc->setWidth(m_width);
+				desc->setHeight(m_height);
 
 				desc->setDepth(1);
 				desc->setMipmapLevelCount(1);
@@ -8082,7 +8100,6 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		bool wireframe = !!(_render->m_debug&BGFX_DEBUG_WIREFRAME);
 
 		ProgramHandle currentProgram = BGFX_INVALID_HANDLE;
-		SortKey key;
 		uint16_t view = UINT16_MAX;
 		const View* renderView = &_render->view(0);
 		char viewName[BGFX_CONFIG_MAX_VIEW_NAME] = "";
@@ -8090,6 +8107,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 		UniformCacheState ucs(_render);
 		BlitState bs(_render);
+		RenderItemIterator rii(_render);
 
 		const uint64_t primType = 0;
 		uint8_t primIndex = uint8_t(primType>>BGFX_STATE_PT_SHIFT);
@@ -8104,20 +8122,8 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		PipelineStateMtl* currentPso = NULL;
 		m_lastPso = NULL;
 
-		bool wasCompute     = false;
-		bool viewHasScissor = false;
-		Rect viewScissorRect;
-		viewScissorRect.clear();
-
 		uint64_t stateMask   = UINT64_MAX;
 		uint64_t stencilMask = UINT64_MAX;
-
-		uint32_t statsNumPrimsSubmitted[BX_COUNTOF(s_primInfo)] = {};
-		uint32_t statsNumPrimsRendered[BX_COUNTOF(s_primInfo)]  = {};
-		uint32_t statsNumInstances[BX_COUNTOF(s_primInfo)]      = {};
-		uint32_t statsNumDrawIndirect[BX_COUNTOF(s_primInfo)]   = {};
-		uint32_t statsNumIndices = 0;
-		uint32_t statsKeyType[2] = {};
 
 		m_gpuTimer.beginFrame(_render->m_frameNum);
 
@@ -8134,6 +8140,11 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 		compileShaders();
 
+		if (0 == (_render->m_debug&BGFX_DEBUG_IFH) )
+		{
+			transientPlace(_render);
+		}
+
 		if (0 == (_render->m_debug&(BGFX_DEBUG_IFH|BGFX_DEBUG_WIREFRAME) )
 		&&  _render->m_flush)
 		{
@@ -8143,28 +8154,17 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		if (0 == (_render->m_debug&BGFX_DEBUG_IFH) )
 		{
 			viewState.m_rect = _render->view(0).m_rect;
-			int32_t numItems = _render->m_numRenderItems;
 
-			transientPlace(_render);
-
-			for (int32_t item = 0; item < numItems;)
+			while (rii.next() )
 			{
-				const uint64_t encodedKey = _render->m_sortKeys[item];
-				const bool isCompute = key.decode(encodedKey, _render->m_viewRemap);
-				statsKeyType[isCompute]++;
-
-				const bool viewChanged = 0
-					|| key.m_view != view
-					|| item == numItems
-					;
-
-				const uint32_t itemIdx       = _render->m_sortValues[item];
-				const RenderItem& renderItem = _render->m_renderItem[itemIdx];
-				const RenderBind& renderBind = _render->m_renderBind[isCompute ? renderItem.compute.m_bindIdx : renderItem.draw.m_bindIdx];
-				++item;
+				const SortKey&    key         = rii.m_key;
+				const bool        isCompute   = rii.m_isCompute;
+				const bool        viewChanged = rii.m_viewChanged;
+				const RenderItem& renderItem  = *rii.m_renderItem;
+				const RenderBind& renderBind  = *rii.m_renderBind;
 
 				if (viewChanged
-				|| (!isCompute && wasCompute) )
+				|| (!isCompute && rii.m_wasCompute) )
 				{
 					view = key.m_view;
 					renderView = &_render->view(view);
@@ -8178,9 +8178,9 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 					}
 
 					if (viewChanged
-					&&  item > 1)
+					&&  0 < rii.m_item)
 					{
-						profiler.end();
+						profiler.end(rii.m_item);
 					}
 
 					BGFX_MTL_PROFILER_END();
@@ -8189,12 +8189,12 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 					if (viewChanged)
 					{
-						profiler.blit(this, bs, view);
-						profiler.begin(view, isCompute ? ViewStatsType::Compute : ViewStatsType::Draw);
+						profiler.blit(this, bs, view, rii.m_item);
+						profiler.begin(view, isCompute ? ViewStatsType::Compute : ViewStatsType::Draw, rii.m_item);
 					}
 					else
 					{
-						profiler.setType(ViewStatsType::Draw);
+						profiler.setType(ViewStatsType::Draw, rii.m_item);
 					}
 
 					viewState.m_rect = renderView->m_rect;
@@ -8229,8 +8229,8 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 						Rect scissorRect;
 						scissorRect.setIntersect(renderView->m_scissor, framebufferRect);
 
-						viewHasScissor = !renderView->m_scissor.isZero();
-						viewScissorRect = viewHasScissor ? scissorRect : clippedRect;
+						rii.m_viewHasScissor = !renderView->m_scissor.isZero();
+						rii.m_viewScissorRect = rii.m_viewHasScissor ? scissorRect : clippedRect;
 						const Clear& clr = renderView->m_clear;
 
 						const Rect viewRect = viewState.m_rect;
@@ -8573,11 +8573,11 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 				if (isCompute)
 				{
-					if (!wasCompute
+					if (!rii.m_wasCompute
 					||  NULL == m_computeCommandEncoder
 					|| (profileViews && viewChanged) )
 					{
-						wasCompute = true;
+						rii.m_wasCompute = true;
 
 						endEncoding();
 						rce = NULL;
@@ -8737,11 +8737,11 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				}
 
 
-				bool resetState = viewChanged || wasCompute;
+				bool resetState = viewChanged || rii.m_wasCompute;
 
-				if (wasCompute)
+				if (rii.m_wasCompute)
 				{
-					wasCompute = false;
+					rii.m_wasCompute = false;
 					currentProgram = BGFX_INVALID_HANDLE;
 
 					setViewType(viewName, " ");
@@ -8760,7 +8760,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 						;
 
 					if (occluded
-					||  _render->m_frameCache.isZeroArea(viewScissorRect, draw.m_scissor) )
+					||  _render->m_frameCache.isZeroArea(rii.m_viewScissorRect, draw.m_scissor) )
 					{
 						if (resetState)
 						{
@@ -8815,15 +8815,15 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 					if (UINT16_MAX == scissor)
 					{
 						// Can't disable scissor, so it's set to view scissor rect.
-						rc.x      = NS::UInteger(viewScissorRect.m_x);
-						rc.y      = NS::UInteger(viewScissorRect.m_y);
-						rc.width  = NS::UInteger(viewScissorRect.m_width);
-						rc.height = NS::UInteger(viewScissorRect.m_height);
+						rc.x      = NS::UInteger(rii.m_viewScissorRect.m_x);
+						rc.y      = NS::UInteger(rii.m_viewScissorRect.m_y);
+						rc.width  = NS::UInteger(rii.m_viewScissorRect.m_width);
+						rc.height = NS::UInteger(rii.m_viewScissorRect.m_height);
 					}
 					else
 					{
 						Rect scissorRect;
-						scissorRect.setIntersect(viewScissorRect, _render->m_frameCache.m_rectCache.m_cache[scissor]);
+						scissorRect.setIntersect(rii.m_viewScissorRect, _render->m_frameCache.m_rectCache.m_cache[scissor]);
 
 						rc.x      = NS::UInteger(scissorRect.m_x);
 						rc.y      = NS::UInteger(scissorRect.m_y);
@@ -9270,15 +9270,15 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 						m_occlusionQuery.end(rce);
 					}
 
-					statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
-					statsNumPrimsRendered[primIndex]  += numPrimsRendered;
-					statsNumInstances[primIndex]      += numInstances;
-					statsNumDrawIndirect[primIndex]   += numDrawIndirect;
-					statsNumIndices                   += numIndices;
+					rii.m_numPrimsSubmitted[primIndex] += numPrimsSubmitted;
+					rii.m_numPrimsRendered[primIndex]  += numPrimsRendered;
+					rii.m_numInstances[primIndex]      += numInstances;
+					rii.m_numDrawIndirect[primIndex]   += numDrawIndirect;
+					rii.m_numIndices                   += numIndices;
 				}
 			}
 
-			if (wasCompute)
+			if (rii.m_wasCompute)
 			{
 				invalidateCompute();
 
@@ -9287,7 +9287,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				BGFX_MTL_PROFILER_BEGIN(view, kColorCompute);
 			}
 
-			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS);
+			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS, _render->m_numRenderItems);
 			submitBlit(bs, BGFX_CONFIG_MAX_VIEWS);
 
 			if (0 < _render->m_numRenderItems)
@@ -9297,7 +9297,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				rce = m_renderCommandEncoder;
 				captureElapsed += bx::getHPCounter();
 
-				profiler.end();
+				profiler.end(_render->m_numRenderItems);
 			}
 		}
 
@@ -9342,13 +9342,13 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 		perfStats.gpuTimeBegin  = m_gpuTimer.m_begin;
 		perfStats.gpuTimeEnd    = m_gpuTimer.m_end;
 		perfStats.gpuTimerFreq  = m_gpuTimer.m_frequency;
-		perfStats.numDraw       = statsKeyType[0];
-		perfStats.numCompute    = statsKeyType[1];
+		perfStats.numDraw       = rii.m_numKeyType[0];
+		perfStats.numCompute    = rii.m_numKeyType[1];
 		perfStats.numBlit       = _render->m_numBlitItems;
 		perfStats.numBlitRepack = _render->m_numBlitRepack;
 		perfStats.maxGpuLatency = maxGpuLatency;
 		perfStats.gpuFrameNum   = m_gpuTimer.m_frameNum;
-		bx::memCopy(perfStats.numPrims, statsNumPrimsRendered, sizeof(perfStats.numPrims) );
+		bx::memCopy(perfStats.numPrims, rii.m_numPrimsRendered, sizeof(perfStats.numPrims) );
 		perfStats.gpuMemoryMax  = m_hasRecommendedMaxWorkingSetSize
 			? int64_t(m_device->recommendedMaxWorkingSetSize() )
 			: -INT64_MAX
@@ -9360,7 +9360,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 		if (m_hasCurrentAllocatedSize)
 		{
-			bx::memCopy(perfStats.memoryUsed, m_memoryUsed, sizeof(perfStats.memoryUsed) );
+			bx::memCopy(perfStats.gpuMemoryUsedByType, m_memoryUsed, sizeof(perfStats.gpuMemoryUsedByType) );
 		}
 
 		if (m_transientAliasing)
@@ -9453,8 +9453,8 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				double elapsedCpuMs = double(frameTime)*toMs;
 				tvm.printf(10, pos++, 0x8b, "    Submitted: %5d (draw %5d, compute %4d) / Binds: %4d / CPU %3.4f [ms] %c GPU %3.4f [ms] (latency %d)"
 					, _render->m_numRenderItems
-					, statsKeyType[0]
-					, statsKeyType[1]
+					, rii.m_numKeyType[0]
+					, rii.m_numKeyType[1]
 					, _render->m_numRenderBinds
 					, elapsedCpuMs
 					, elapsedCpuMs > maxGpuElapsed ? '>' : '<'
@@ -9468,13 +9468,13 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 				{
 					tvm.printf(10, pos++, 0x8b, "   %10s: %7d (#inst: %5d), submitted: %7d"
 						, getName(Topology::Enum(ii) )
-						, statsNumPrimsRendered[ii]
-						, statsNumInstances[ii]
-						, statsNumPrimsSubmitted[ii]
+						, rii.m_numPrimsRendered[ii]
+						, rii.m_numInstances[ii]
+						, rii.m_numPrimsSubmitted[ii]
 						);
 				}
 
-				tvm.printf(10, pos++, 0x8b, "      Indices: %7d ", statsNumIndices);
+				tvm.printf(10, pos++, 0x8b, "      Indices: %7d ", rii.m_numIndices);
 				tvm.printf(10, pos++, 0x8b, "     DVB size: %7d ", _render->m_vboffset);
 				tvm.printf(10, pos++, 0x8b, "     DIB size: %7d ", _render->m_iboffset);
 

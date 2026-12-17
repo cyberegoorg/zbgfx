@@ -1589,13 +1589,29 @@ namespace bx
 	template<>
 	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_f64_madd(simd256_avx_t _a, simd256_avx_t _b, simd256_avx_t _c)
 	{
+#if BX_CONFIG_FMA
+		const __m256d a      = _mm256_castps_pd(_a);
+		const __m256d b      = _mm256_castps_pd(_b);
+		const __m256d c      = _mm256_castps_pd(_c);
+		const __m256d result = _mm256_fmadd_pd(a, b, c);
+		return _mm256_castpd_ps(result);
+#else
 		return simd_f64_madd_ni(_a, _b, _c);
+#endif // BX_CONFIG_FMA
 	}
 
 	template<>
 	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_f64_nmsub(simd256_avx_t _a, simd256_avx_t _b, simd256_avx_t _c)
 	{
+#if BX_CONFIG_FMA
+		const __m256d a      = _mm256_castps_pd(_a);
+		const __m256d b      = _mm256_castps_pd(_b);
+		const __m256d c      = _mm256_castps_pd(_c);
+		const __m256d result = _mm256_fnmadd_pd(a, b, c);
+		return _mm256_castpd_ps(result);
+#else
 		return simd_f64_nmsub_ni(_a, _b, _c);
+#endif // BX_CONFIG_FMA
 	}
 
 	template<>
@@ -1768,7 +1784,430 @@ namespace bx
 		return _mm256_castsi256_ps(result);
 	}
 
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sll(simd256_avx_t _a, int _count)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i result = _mm256_slli_epi64(aa, _count);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_srl(simd256_avx_t _a, int _count)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i result = _mm256_srli_epi64(aa, _count);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_neg(simd256_avx_t _a)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i zero   = _mm256_setzero_si256();
+		const __m256i result = _mm256_sub_epi64(zero, aa);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_cmplt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i flip   = _mm256_set1_epi64x(INT64_MIN);
+		const __m256i af     = _mm256_xor_si256(aa, flip);
+		const __m256i bf     = _mm256_xor_si256(bb, flip);
+		const __m256i result = _mm256_cmpgt_epi64(bf, af);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_cmpgt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i flip   = _mm256_set1_epi64x(INT64_MIN);
+		const __m256i af     = _mm256_xor_si256(aa, flip);
+		const __m256i bf     = _mm256_xor_si256(bb, flip);
+		const __m256i result = _mm256_cmpgt_epi64(af, bf);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_srl(simd256_avx_t _a, simd256_avx_t _count)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i count  = _mm256_castps_si256(_count);
+		const __m256i result = _mm256_srlv_epi64(aa, count);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sll(simd256_avx_t _a, simd256_avx_t _count)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i count  = _mm256_castps_si256(_count);
+		const __m256i result = _mm256_sllv_epi64(aa, count);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_mul(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i ahi    = _mm256_srli_epi64(aa, 32);
+		const __m256i bhi    = _mm256_srli_epi64(bb, 32);
+		const __m256i lolo   = _mm256_mul_epu32(aa, bb);
+		const __m256i hilo   = _mm256_mul_epu32(ahi, bb);
+		const __m256i lohi   = _mm256_mul_epu32(aa, bhi);
+		const __m256i cross  = _mm256_add_epi64(hilo, lohi);
+		const __m256i crossh = _mm256_slli_epi64(cross, 32);
+		const __m256i result = _mm256_add_epi64(lolo, crossh);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmpeq(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i result = _mm256_cmpeq_epi64(aa, bb);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmplt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i result = _mm256_cmpgt_epi64(bb, aa);
+		return _mm256_castsi256_ps(result);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmpgt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m256i aa     = _mm256_castps_si256(_a);
+		const __m256i bb     = _mm256_castps_si256(_b);
+		const __m256i result = _mm256_cmpgt_epi64(aa, bb);
+		return _mm256_castsi256_ps(result);
+	}
+
+#else
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_add(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m128  alo    = _mm256_castps256_ps128(_a);
+		const __m128  ahi    = _mm256_extractf128_ps(_a, 1);
+		const __m128  blo    = _mm256_castps256_ps128(_b);
+		const __m128  bhi    = _mm256_extractf128_ps(_b, 1);
+		const __m128i aloi   = _mm_castps_si128(alo);
+		const __m128i ahii   = _mm_castps_si128(ahi);
+		const __m128i bloi   = _mm_castps_si128(blo);
+		const __m128i bhii   = _mm_castps_si128(bhi);
+		const __m128i rloi   = _mm_add_epi64(aloi, bloi);
+		const __m128i rhii   = _mm_add_epi64(ahii, bhii);
+		const __m128  rlo    = _mm_castsi128_ps(rloi);
+		const __m128  rhi    = _mm_castsi128_ps(rhii);
+		const __m256  rlo256 = _mm256_castps128_ps256(rlo);
+		const __m256  result = _mm256_insertf128_ps(rlo256, rhi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_sub(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const __m128  alo    = _mm256_castps256_ps128(_a);
+		const __m128  ahi    = _mm256_extractf128_ps(_a, 1);
+		const __m128  blo    = _mm256_castps256_ps128(_b);
+		const __m128  bhi    = _mm256_extractf128_ps(_b, 1);
+		const __m128i aloi   = _mm_castps_si128(alo);
+		const __m128i ahii   = _mm_castps_si128(ahi);
+		const __m128i bloi   = _mm_castps_si128(blo);
+		const __m128i bhii   = _mm_castps_si128(bhi);
+		const __m128i rloi   = _mm_sub_epi64(aloi, bloi);
+		const __m128i rhii   = _mm_sub_epi64(ahii, bhii);
+		const __m128  rlo    = _mm_castsi128_ps(rloi);
+		const __m128  rhi    = _mm_castsi128_ps(rhii);
+		const __m256  rlo256 = _mm256_castps128_ps256(rlo);
+		const __m256  result = _mm256_insertf128_ps(rlo256, rhi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sll(simd256_avx_t _a, int _count)
+	{
+		const __m128  alo    = _mm256_castps256_ps128(_a);
+		const __m128  ahi    = _mm256_extractf128_ps(_a, 1);
+		const __m128i aloi   = _mm_castps_si128(alo);
+		const __m128i ahii   = _mm_castps_si128(ahi);
+		const __m128i rloi   = _mm_slli_epi64(aloi, _count);
+		const __m128i rhii   = _mm_slli_epi64(ahii, _count);
+		const __m128  rlo    = _mm_castsi128_ps(rloi);
+		const __m128  rhi    = _mm_castsi128_ps(rhii);
+		const __m256  rlo256 = _mm256_castps128_ps256(rlo);
+		const __m256  result = _mm256_insertf128_ps(rlo256, rhi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_srl(simd256_avx_t _a, int _count)
+	{
+		const __m128  alo    = _mm256_castps256_ps128(_a);
+		const __m128  ahi    = _mm256_extractf128_ps(_a, 1);
+		const __m128i aloi   = _mm_castps_si128(alo);
+		const __m128i ahii   = _mm_castps_si128(ahi);
+		const __m128i rloi   = _mm_srli_epi64(aloi, _count);
+		const __m128i rhii   = _mm_srli_epi64(ahii, _count);
+		const __m128  rlo    = _mm_castsi128_ps(rloi);
+		const __m128  rhi    = _mm_castsi128_ps(rhii);
+		const __m256  rlo256 = _mm256_castps128_ps256(rlo);
+		const __m256  result = _mm256_insertf128_ps(rlo256, rhi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_neg(simd256_avx_t _a)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t lo     = simd128_i64_neg(alo);
+		const simd128_sse_t hi     = simd128_i64_neg(ahi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_cmplt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_u64_cmplt(alo, blo);
+		const simd128_sse_t hi     = simd128_u64_cmplt(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_cmpgt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_u64_cmpgt(alo, blo);
+		const simd128_sse_t hi     = simd128_u64_cmpgt(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_srl(simd256_avx_t _a, simd256_avx_t _count)
+	{
+		return simd_x64_srl_ni<simd256_avx_t>(_a, _count);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sll(simd256_avx_t _a, simd256_avx_t _count)
+	{
+		return simd_x64_sll_ni<simd256_avx_t>(_a, _count);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_add(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_i64_add(alo, blo);
+		const simd128_sse_t hi     = simd128_i64_add(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_sub(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_i64_sub(alo, blo);
+		const simd128_sse_t hi     = simd128_i64_sub(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_mul(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_u64_mul(alo, blo);
+		const simd128_sse_t hi     = simd128_u64_mul(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmpeq(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_i64_cmpeq(alo, blo);
+		const simd128_sse_t hi     = simd128_i64_cmpeq(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmplt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_i64_cmplt(alo, blo);
+		const simd128_sse_t hi     = simd128_i64_cmplt(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_cmpgt(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		const simd128_sse_t alo    = _mm256_castps256_ps128(_a);
+		const simd128_sse_t blo    = _mm256_castps256_ps128(_b);
+		const simd128_sse_t ahi    = _mm256_extractf128_ps(_a, 1);
+		const simd128_sse_t bhi    = _mm256_extractf128_ps(_b, 1);
+		const simd128_sse_t lo     = simd128_i64_cmpgt(alo, blo);
+		const simd128_sse_t hi     = simd128_i64_cmpgt(ahi, bhi);
+		const simd256_avx_t lo256  = _mm256_castps128_ps256(lo);
+		const simd256_avx_t result = _mm256_insertf128_ps(lo256, hi, 1);
+		return result;
+	}
+
 #endif // BX_SIMD_AVX2
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_splat(uint64_t _a)
+	{
+		const __m256i tmp = _mm256_set1_epi64x(int64_t(_a) );
+		return _mm256_castsi256_ps(tmp);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_min(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_u64_min_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sra(simd256_avx_t _a, int _count)
+	{
+		return simd_x64_sra_ni(_a, _count);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_x64_sra(simd256_avx_t _a, simd256_avx_t _count)
+	{
+		return simd_x64_sra_ni<simd256_avx_t>(_a, _count);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_abs(simd256_avx_t _a)
+	{
+		return simd_i64_abs_ni(_a);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_min(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_i64_min_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_max(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_i64_max_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_clamp(simd256_avx_t _a, simd256_avx_t _min, simd256_avx_t _max)
+	{
+		return simd_i64_clamp_ni(_a, _min, _max);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_max(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_u64_max_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_clamp(simd256_avx_t _a, simd256_avx_t _min, simd256_avx_t _max)
+	{
+		return simd_u64_clamp_ni(_a, _min, _max);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_div(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_i64_div_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_mod(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_i64_mod_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_div(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_u64_div_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_u64_mod(simd256_avx_t _a, simd256_avx_t _b)
+	{
+		return simd_u64_mod_ni(_a, _b);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_i64_itof(simd256_avx_t _a)
+	{
+		return simd_i64_itof_ni(_a);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_f64_ftoi_trunc(simd256_avx_t _a)
+	{
+		return simd_f64_ftoi_trunc_ni(_a);
+	}
+
+	template<>
+	BX_SIMD_FORCE_INLINE simd256_avx_t simd256_f64_ftoi_round(simd256_avx_t _a)
+	{
+		return simd_f64_ftoi_round_ni(_a);
+	}
 
 	template<>
 	BX_SIMD_FORCE_INLINE bool simd256_test_any(simd256_avx_t _test)

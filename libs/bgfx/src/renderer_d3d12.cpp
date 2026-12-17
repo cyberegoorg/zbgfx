@@ -3307,6 +3307,8 @@ namespace bgfx { namespace d3d12
 
 			if (m_fbh.idx == _handle.idx)
 			{
+				resolveFrameBuffer(BGFX_INVALID_HANDLE);
+				m_resolveArea.clear();
 				m_fbh = BGFX_INVALID_HANDLE;
 			}
 
@@ -6722,6 +6724,23 @@ namespace bgfx { namespace d3d12
 			removeSlab(uint16_t( (unused.ptr >> kSlabShift) - 1) );
 			unused.invalidate();
 		}
+	}
+
+	uint64_t MemoryAllocatorD3D12::getFree() const
+	{
+		uint64_t freeBytes = 0;
+
+		for (uint32_t ii = 0; ii < MemoryKindD3D12::Count; ++ii)
+		{
+			const Allocator* allocator = m_allocator[ii];
+
+			if (NULL != allocator)
+			{
+				freeBytes += allocator->getTotal() - allocator->getUsed();
+			}
+		}
+
+		return freeBytes;
 	}
 
 	void CommandQueueD3D12::shutdown()
@@ -11551,7 +11570,6 @@ namespace bgfx { namespace d3d12
 		ID3D12PipelineState* currentPso = NULL;
 		psoMruReset();
 		m_wireframe = !!(_render->m_debug&BGFX_DEBUG_WIREFRAME);
-		SortKey key;
 		uint16_t view = UINT16_MAX;
 		const View* renderView = &_render->view(0);
 		char viewName[BGFX_CONFIG_MAX_VIEW_NAME] = "";
@@ -11559,6 +11577,7 @@ namespace bgfx { namespace d3d12
 
 		UniformCacheState ucs(_render);
 		BlitState bs(_render);
+		RenderItemIterator rii(_render);
 
 		uint32_t blendFactor = UINT32_MAX;
 
@@ -11566,20 +11585,9 @@ namespace bgfx { namespace d3d12
 		uint8_t primIndex = uint8_t(primType >> BGFX_STATE_PT_SHIFT);
 		PrimInfo prim = s_primInfo[primIndex];
 
-		bool wasCompute     = false;
-		bool viewHasScissor = false;
-		bool restoreScissor = false;
 		uint64_t stateMask  = UINT64_MAX;
-		Rect viewScissorRect;
-		viewScissorRect.clear();
 
 		const uint8_t maxComputeBindings = bx::narrowCast<uint8_t>(g_caps.limits.maxComputeBindings);
-
-		uint32_t statsNumPrimsSubmitted[BX_COUNTOF(s_primInfo)] = {};
-		uint32_t statsNumPrimsRendered[BX_COUNTOF(s_primInfo)] = {};
-		uint32_t statsNumInstances[BX_COUNTOF(s_primInfo)] = {};
-		uint32_t statsNumIndices = 0;
-		uint32_t statsKeyType[2] = {};
 
 		Profiler<TimerQueryD3D12> profiler(
 			  _render
@@ -11667,24 +11675,15 @@ namespace bgfx { namespace d3d12
 			m_batch.begin();
 
 			viewState.m_rect = _render->view(0).m_rect;
-			int32_t numItems = _render->m_numRenderItems;
 
-			for (int32_t item = 0; item < numItems;)
+			while (rii.next() )
 			{
-				const uint64_t encodedKey = _render->m_sortKeys[item];
-				const bool isCompute = key.decode(encodedKey, _render->m_viewRemap);
-				statsKeyType[isCompute]++;
-
-				const bool viewChanged = 0
-					|| key.m_view != view
-					|| item == numItems
-					;
-
-				const uint32_t itemIdx       = _render->m_sortValues[item];
-				const RenderItem& renderItem = _render->m_renderItem[itemIdx];
-				const uint32_t bindIdx       = isCompute ? renderItem.compute.m_bindIdx : renderItem.draw.m_bindIdx;
-				const RenderBind& renderBind = _render->m_renderBind[bindIdx];
-				++item;
+				const SortKey&    key         = rii.m_key;
+				const bool        isCompute   = rii.m_isCompute;
+				const bool        viewChanged = rii.m_viewChanged;
+				const RenderItem& renderItem  = *rii.m_renderItem;
+				const uint32_t    bindIdx     = rii.m_bindIdx;
+				const RenderBind& renderBind  = *rii.m_renderBind;
 
 				if (viewChanged)
 				{
@@ -11711,17 +11710,17 @@ namespace bgfx { namespace d3d12
 
 					resolveFrameBuffer(renderView->m_fbh);
 
-					if (item > 1)
+					if (0 < rii.m_item)
 					{
-						profiler.end();
+						profiler.end(rii.m_item);
 					}
 
 					BGFX_D3D12_PROFILER_END();
 					formatViewName(viewName, _render, view, "  ");
 					BGFX_D3D12_PROFILER_BEGIN(view, kColorView);
 
-					profiler.blit(this, bs, view);
-					profiler.begin(view, isCompute ? ViewStatsType::Compute : ViewStatsType::Draw);
+					profiler.blit(this, bs, view, rii.m_item);
+					profiler.begin(view, isCompute ? ViewStatsType::Compute : ViewStatsType::Draw, rii.m_item);
 
 					submitUniformCache(ucs, view);
 					submitBlit(bs, view);
@@ -11739,8 +11738,8 @@ namespace bgfx { namespace d3d12
 					const Rect& rect        = renderView->m_rect;
 					const Rect& clippedRect = renderView->m_clippedRect;
 					const Rect& scissorRect = renderView->m_scissor;
-					viewHasScissor  = !scissorRect.isZero();
-					viewScissorRect = viewHasScissor ? scissorRect : clippedRect;
+					rii.m_viewHasScissor  = !scissorRect.isZero();
+					rii.m_viewScissorRect = rii.m_viewHasScissor ? scissorRect : clippedRect;
 					m_resolveArea.expand(clippedRect);
 
 					D3D12_VIEWPORT vp;
@@ -11753,19 +11752,19 @@ namespace bgfx { namespace d3d12
 					m_commandList->RSSetViewports(1, &vp);
 
 					D3D12_RECT rc;
-					rc.left   = viewScissorRect.m_x;
-					rc.top    = viewScissorRect.m_y;
-					rc.right  = viewScissorRect.m_x + viewScissorRect.m_width;
-					rc.bottom = viewScissorRect.m_y + viewScissorRect.m_height;
+					rc.left   = rii.m_viewScissorRect.m_x;
+					rc.top    = rii.m_viewScissorRect.m_y;
+					rc.right  = rii.m_viewScissorRect.m_x + rii.m_viewScissorRect.m_width;
+					rc.bottom = rii.m_viewScissorRect.m_y + rii.m_viewScissorRect.m_height;
 					m_commandList->RSSetScissorRects(1, &rc);
-					restoreScissor = false;
+					rii.m_restoreScissor = false;
 
 					const Clear& clr = renderView->m_clear;
 
 					if (BGFX_CLEAR_NONE != clr.m_flags)
 					{
 						Rect clearRect;
-						clearRect.setIntersect(clippedRect, viewScissorRect);
+						clearRect.setIntersect(clippedRect, rii.m_viewScissorRect);
 						clearQuad(clearRect, clr, _render->m_colorPalette);
 					}
 
@@ -11783,9 +11782,9 @@ namespace bgfx { namespace d3d12
 
 				if (isCompute)
 				{
-					if (!wasCompute)
+					if (!rii.m_wasCompute)
 					{
-						wasCompute = true;
+						rii.m_wasCompute = true;
 
 						setViewType(viewName, "C");
 						BGFX_D3D12_PROFILER_END();
@@ -12078,13 +12077,13 @@ namespace bgfx { namespace d3d12
 					continue;
 				}
 
-				bool resetState = viewChanged || wasCompute;
+				bool resetState = viewChanged || rii.m_wasCompute;
 
-				if (wasCompute)
+				if (rii.m_wasCompute)
 				{
-					wasCompute = false;
+					rii.m_wasCompute = false;
 
-					profiler.setType(ViewStatsType::Draw);
+					profiler.setType(ViewStatsType::Draw, rii.m_item);
 
 					setViewType(viewName, " ");
 					BGFX_D3D12_PROFILER_END();
@@ -12104,7 +12103,7 @@ namespace bgfx { namespace d3d12
 						;
 
 					if (occluded
-					||  _render->m_frameCache.isZeroArea(viewScissorRect, draw.m_scissor) )
+					||  _render->m_frameCache.isZeroArea(rii.m_viewScissorRect, draw.m_scissor) )
 					{
 						if (resetState)
 						{
@@ -12138,7 +12137,7 @@ namespace bgfx { namespace d3d12
 					||  commandListChanged
 					||  m_computeStateDirty)
 					{
-						wasCompute = false;
+						rii.m_wasCompute = false;
 						commandListChanged = false;
 						m_computeStateDirty = false;
 						blendFactor        = UINT32_MAX;
@@ -12270,6 +12269,49 @@ namespace bgfx { namespace d3d12
 					{
 						currentBindIdx = bindIdx;
 
+						for (uint32_t stage = 0; stage < BGFX_CONFIG_MAX_TEXTURE_SAMPLERS; ++stage)
+						{
+							const Binding& bind = renderBind.m_bind[stage];
+							if (kInvalidHandle == bind.m_idx)
+							{
+								continue;
+							}
+
+							switch (bind.m_type)
+							{
+							case Binding::Image:
+								m_textures[bind.m_idx].setState(m_commandList, Access::Read != bind.m_access
+									? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+									: D3D12_RESOURCE_STATE_GENERIC_READ
+									);
+								break;
+
+							case Binding::Texture:
+								{
+									const bool isDepthAttach = isValid(m_fbh) && NULL == m_frameBuffers[m_fbh.idx].m_swapChain && m_frameBuffers[m_fbh.idx].m_depth.idx == bind.m_idx;
+									if (!isDepthAttach)
+									{
+										m_textures[bind.m_idx].setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ, bind.m_firstMip, bind.m_numMips, bind.m_firstLayer, bind.m_numLayers);
+									}
+								}
+								break;
+
+							case Binding::IndexBuffer:
+							case Binding::VertexBuffer:
+								{
+									BufferD3D12& buffer = Binding::IndexBuffer == bind.m_type
+										? m_indexBuffers[bind.m_idx]
+										: m_vertexBuffers[bind.m_idx]
+										;
+									buffer.setState(m_commandList, Access::Read != bind.m_access
+										? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+										: D3D12_RESOURCE_STATE_GENERIC_READ
+										);
+								}
+								break;
+							}
+						}
+
 						Bind* bindCached = kBindStateValid == bindState[bindIdx] ? &bindCache[bindIdx] : NULL;
 						if (kBindStateNotBuilt == bindState[bindIdx])
 						{
@@ -12294,12 +12336,10 @@ namespace bgfx { namespace d3d12
 
 												if (Access::Read != bind.m_access)
 												{
-													texture.setState(m_commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 													scratchBuffer.allocUav(srvHandle[stage], texture, bind.m_firstMip, bind.m_firstLayer, bind.m_numLayers);
 												}
 												else
 												{
-													texture.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
 													scratchBuffer.allocSrv(srvHandle[stage], texture, bind.m_firstLayer, bind.m_numLayers, bind.m_firstMip, bind.m_numMips);
 													samplerFlags[stage] = uint32_t(texture.m_flags);
 												}
@@ -12315,11 +12355,6 @@ namespace bgfx { namespace d3d12
 													? bind.m_samplerFlags
 													: uint32_t(texture.m_flags)
 													;
-												const bool isDepthAttach = isValid(m_fbh) && NULL == m_frameBuffers[m_fbh.idx].m_swapChain && m_frameBuffers[m_fbh.idx].m_depth.idx == bind.m_idx;
-												if (!isDepthAttach)
-												{
-													texture.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ, bind.m_firstMip, bind.m_numMips, bind.m_firstLayer, bind.m_numLayers);
-												}
 												scratchBuffer.allocSrv(srvHandle[stage], texture, bind.m_firstLayer, bind.m_numLayers, bind.m_firstMip, bind.m_numMips
 													, 0 != (resolvedFlags & BGFX_SAMPLER_SAMPLE_STENCIL)
 													, program.getTextureDimension(uint8_t(stage) )
@@ -12344,12 +12379,10 @@ namespace bgfx { namespace d3d12
 
 												if (Access::Read != bind.m_access)
 												{
-													buffer.setState(m_commandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 													scratchBuffer.allocUav(srvHandle[stage], buffer, 0 != (currentRawUavMask & (UINT32_C(1) << stage) ), bind.m_offset, bind.m_size);
 												}
 												else
 												{
-													buffer.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
 													scratchBuffer.allocSrv(srvHandle[stage], buffer, 0 != (currentRawSrvMask & (UINT32_C(1) << stage) ), bind.m_offset, bind.m_size);
 												}
 
@@ -12434,23 +12467,23 @@ namespace bgfx { namespace d3d12
 
 						if (UINT16_MAX == scissor)
 						{
-							if (restoreScissor
-							||  viewHasScissor)
+							if (rii.m_restoreScissor
+							||  rii.m_viewHasScissor)
 							{
-								restoreScissor = false;
+								rii.m_restoreScissor = false;
 								D3D12_RECT rc;
-								rc.left   = viewScissorRect.m_x;
-								rc.top    = viewScissorRect.m_y;
-								rc.right  = viewScissorRect.m_x + viewScissorRect.m_width;
-								rc.bottom = viewScissorRect.m_y + viewScissorRect.m_height;
+								rc.left   = rii.m_viewScissorRect.m_x;
+								rc.top    = rii.m_viewScissorRect.m_y;
+								rc.right  = rii.m_viewScissorRect.m_x + rii.m_viewScissorRect.m_width;
+								rc.bottom = rii.m_viewScissorRect.m_y + rii.m_viewScissorRect.m_height;
 								m_commandList->RSSetScissorRects(1, &rc);
 							}
 						}
 						else
 						{
-							restoreScissor = true;
+							rii.m_restoreScissor = true;
 							Rect scissorRect;
-							scissorRect.setIntersect(viewScissorRect, _render->m_frameCache.m_rectCache.m_cache[scissor]);
+							scissorRect.setIntersect(rii.m_viewScissorRect, _render->m_frameCache.m_rectCache.m_cache[scissor]);
 							if (scissorRect.isZeroArea() )
 							{
 								continue;
@@ -12508,13 +12541,14 @@ namespace bgfx { namespace d3d12
 					}
 
 					uint32_t numIndices        = m_batch.draw(m_commandList, gpuAddress, gpuAddress + bx::strideAlign(m_program[currentProgram.idx].m_vsh->m_size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT), draw);
-					uint32_t numPrimsSubmitted = numIndices / prim.m_div - prim.m_sub;
+					const bool isIndirect      = isValid(draw.m_indirectBuffer);
+					uint32_t numPrimsSubmitted = isIndirect ? 0 : numIndices / prim.m_div - prim.m_sub;
 					uint32_t numPrimsRendered  = numPrimsSubmitted*draw.m_numInstances;
 
-					statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
-					statsNumPrimsRendered[primIndex]  += numPrimsRendered;
-					statsNumInstances[primIndex]      += draw.m_numInstances;
-					statsNumIndices                   += numIndices;
+					rii.m_numPrimsSubmitted[primIndex] += numPrimsSubmitted;
+					rii.m_numPrimsRendered[primIndex]  += numPrimsRendered;
+					rii.m_numInstances[primIndex]      += isIndirect ? 0 : draw.m_numInstances;
+					rii.m_numIndices                   += isIndirect ? 0 : numIndices;
 
 					if (hasOcclusionQuery)
 					{
@@ -12528,14 +12562,14 @@ namespace bgfx { namespace d3d12
 			m_batch.end(m_commandList);
 			kick();
 
-			if (wasCompute)
+			if (rii.m_wasCompute)
 			{
 				setViewType(viewName, "C");
 				BGFX_D3D12_PROFILER_END();
 				BGFX_D3D12_PROFILER_BEGIN(view, kColorCompute);
 			}
 
-			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS);
+			profiler.blit(this, bs, BGFX_CONFIG_MAX_VIEWS, _render->m_numRenderItems);
 			submitBlit(bs, BGFX_CONFIG_MAX_VIEWS);
 			m_transientPos = UINT16_MAX;
 
@@ -12550,7 +12584,7 @@ namespace bgfx { namespace d3d12
 //				capture();
 //				captureElapsed += bx::getHPCounter();
 
-				profiler.end();
+				profiler.end(_render->m_numRenderItems);
 			}
 		}
 
@@ -12597,13 +12631,13 @@ namespace bgfx { namespace d3d12
 		perfStats.gpuTimeBegin  = result.m_begin;
 		perfStats.gpuTimeEnd    = result.m_end;
 		perfStats.gpuTimerFreq  = m_gpuTimer.m_frequency;
-		perfStats.numDraw       = statsKeyType[0];
-		perfStats.numCompute    = statsKeyType[1];
+		perfStats.numDraw       = rii.m_numKeyType[0];
+		perfStats.numCompute    = rii.m_numKeyType[1];
 		perfStats.numBlit       = _render->m_numBlitItems;
 		perfStats.numBlitRepack = _render->m_numBlitRepack;
 		perfStats.maxGpuLatency = maxGpuLatency;
 		perfStats.gpuFrameNum   = result.m_frameNum;
-		bx::memCopy(perfStats.numPrims, statsNumPrimsRendered, sizeof(perfStats.numPrims) );
+		bx::memCopy(perfStats.numPrims, rii.m_numPrimsRendered, sizeof(perfStats.numPrims) );
 		perfStats.gpuMemoryMax  = -INT64_MAX;
 		perfStats.gpuMemoryUsed = -INT64_MAX;
 
@@ -12618,8 +12652,10 @@ namespace bgfx { namespace d3d12
 
 		for (uint32_t ii = 0; ii < MemoryType::Count; ++ii)
 		{
-			perfStats.memoryUsed[ii] = bx::atomicLoad(&s_memoryUsed[ii]);
+			perfStats.gpuMemoryUsedByType[ii] = bx::atomicLoad(&s_memoryUsed[ii]);
 		}
+
+		perfStats.gpuMemoryReusable = int64_t(m_memoryAllocator.getFree() );
 
 		if (m_transientAliasing)
 		{
@@ -12743,8 +12779,8 @@ namespace bgfx { namespace d3d12
 				double elapsedCpuMs = double(frameTime)*toMs;
 				tvm.printf(10, pos++, 0x8b, "   Submitted: %5d (draw %5d, compute %4d) / Binds: %4d / CPU %7.4f [ms] %c GPU %7.4f [ms] (latency %d) "
 					, _render->m_numRenderItems
-					, statsKeyType[0]
-					, statsKeyType[1]
+					, rii.m_numKeyType[0]
+					, rii.m_numKeyType[1]
 					, _render->m_numRenderBinds
 					, elapsedCpuMs
 					, elapsedCpuMs > maxGpuElapsed ? '>' : '<'
@@ -12758,9 +12794,9 @@ namespace bgfx { namespace d3d12
 				{
 					tvm.printf(10, pos++, 0x8b, "   %9s: %7d (#inst: %5d), submitted: %7d "
 						, getName(Topology::Enum(ii) )
-						, statsNumPrimsRendered[ii]
-						, statsNumInstances[ii]
-						, statsNumPrimsSubmitted[ii]
+						, rii.m_numPrimsRendered[ii]
+						, rii.m_numInstances[ii]
+						, rii.m_numPrimsSubmitted[ii]
 						);
 				}
 
@@ -12781,7 +12817,7 @@ namespace bgfx { namespace d3d12
 					tvm.printf(tvm.m_width-27, 0, 0x4f, " [F11 - RenderDoc capture] ");
 				}
 
-				tvm.printf(10, pos++, 0x8b, "      Indices: %7d ", statsNumIndices);
+				tvm.printf(10, pos++, 0x8b, "      Indices: %7d ", rii.m_numIndices);
 				tvm.printf(10, pos++, 0x8b, "     DVB size: %7d ", _render->m_vboffset);
 				tvm.printf(10, pos++, 0x8b, "     DIB size: %7d ", _render->m_iboffset);
 

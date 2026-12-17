@@ -12,6 +12,9 @@
 
 #if BX_PLATFORM_IOS || BX_PLATFORM_OSX || BX_PLATFORM_VISIONOS
 #	include <malloc/malloc.h>
+
+extern "C" void  __cxa_finalize(void* _dso);
+extern "C" void* __dso_handle;
 #else
 #	include <malloc.h>
 #endif // BX_PLATFORM_*
@@ -564,7 +567,7 @@ namespace bx
 
 		void pointerAllocatorRelease(AllocatorHandle _allocator)
 		{
-			const uintptr_t offset = uintptr_t(getAllocator(_allocator) ) - uintptr_t(s_sharedPointerAllocators);
+			const uintptr_t offset = uintptr_t(s_allocators[_allocator.idx]) - uintptr_t(s_sharedPointerAllocators);
 
 			if (offset >= sizeof(s_sharedPointerAllocators) )
 			{
@@ -1103,6 +1106,11 @@ namespace bx
 
 		~MemoryTracker()
 		{
+#if BX_PLATFORM_IOS || BX_PLATFORM_OSX || BX_PLATFORM_VISIONOS
+			// Mach-O ignores constructor priority across translation units, destroy remaining statics first.
+			__cxa_finalize(&__dso_handle);
+#endif // BX_PLATFORM_*
+
 			dump();
 			m_init = false;
 		}
@@ -1258,7 +1266,11 @@ namespace bx
 
 					if (leak)
 					{
-						writeCallstack(getDebugOut(), memLoc.callstack, memLoc.numCallstackFrames, ErrorIgnore{});
+						char temp[8192];
+						StaticMemoryBlockWriter smb(temp, BX_COUNTOF(temp) );
+
+						const int32_t total = writeCallstack(&smb, memLoc.callstack, memLoc.numCallstackFrames, ErrorIgnore{});
+						write(getDebugOut(), temp, total, ErrorIgnore{});
 						debugPrintf("\n");
 
 						++numLeaks;

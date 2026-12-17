@@ -400,6 +400,7 @@ namespace bgfx
 			H264, //!< H.264 / AVC.
 			H265, //!< H.265 / HEVC.
 			AV1,  //!< AV1.
+			VP9,  //!< VP9.
 
 			Count
 		};
@@ -504,7 +505,7 @@ namespace bgfx
 		};
 	};
 
-	/// GPU memory types (`Stats::memoryUsed`):
+	/// GPU memory types (`Stats::gpuMemoryUsedByType`):
 	///
 	/// @attention C99's equivalent binding is `bgfx_memory_type_t`.
 	///
@@ -1079,7 +1080,7 @@ namespace bgfx
 	{
 		uint32_t magic;               //!< Structure magic. Must be `BX_MAKEFOURCC('V', 'D', 'I', 0x0)`.
 		VideoCodec::Enum codec;       //!< Video codec. See: `VideoCodec::Enum`.
-		const uint8_t* parameterSets; //!< Codec parameter sets (Annex B for H.264/H.265, OBUs for AV1).
+		const uint8_t* parameterSets; //!< Codec parameter sets (Annex B for H.264/H.265, OBUs for AV1, a key frame for VP9).
 		uint32_t parameterSetsSize;   //!< Parameter sets size in bytes.
 		uint32_t cachedAuBytes;       //!< Soft cap (in bytes) on the streaming access-unit FIFO (when
 		                              ///  `BGFX_VIDEO_DECODER_INIT_RETAIN` is NOT set). 0 selects the
@@ -1198,6 +1199,7 @@ namespace bgfx
 		int64_t gpuTimeBegin;     //!< GPU begin time.
 		int64_t gpuTimeEnd;       //!< GPU end time.
 		uint32_t gpuFrameNum;     //!< Frame which generated gpuTimeBegin, gpuTimeEnd.
+		uint32_t numCalls;        //!< Number of blits, compute dispatches or draw calls submitted to the view, by type.
 	};
 
 	/// Encoder stats.
@@ -1219,71 +1221,74 @@ namespace bgfx
 	///
 	struct Stats
 	{
-		int64_t cpuTimeFrame;                  //!< CPU time between two `bgfx::frame` calls.
-		int64_t cpuTimeBegin;                  //!< Render thread CPU submit begin time.
-		int64_t cpuTimeEnd;                    //!< Render thread CPU submit end time.
-		int64_t cpuTimerFreq;                  //!< CPU timer frequency. Timestamps-per-second
-		int64_t gpuTimeBegin;                  //!< GPU frame begin time.
-		int64_t gpuTimeEnd;                    //!< GPU frame end time.
-		int64_t gpuTimerFreq;                  //!< GPU timer frequency.
-		int64_t waitRender;                    //!< Time spent waiting for render backend thread to finish issuing draw commands to underlying graphics API.
-		int64_t waitSubmit;                    //!< Time spent waiting for submit thread to advance to next frame.
-		int64_t latencySleep;                  //!< Time `bgfx::frame` slept in low latency mode.
-		int64_t latencyTotal;                  //!< Time from simulation start until GPU finished the frame.
-		int64_t latencySimulation;             //!< Simulation, API thread time between `bgfx::frame` calls.
-		int64_t latencyRenderSubmit;           //!< Render thread time issuing the frame to the graphics API.
-		int64_t latencyPresent;                //!< Time spent in present.
-		int64_t latencyQueue;                  //!< Time between present and GPU starting the frame.
-		int64_t latencyGpu;                    //!< GPU time from start to end of the frame.
-		uint32_t numDraw;                      //!< Number of draw calls submitted.
-		uint32_t numCompute;                   //!< Number of compute calls submitted.
-		uint32_t numBlit;                      //!< Number of blit calls submitted.
-		uint32_t numBlitRepack;                //!< Number of buffer to texture blit calls that had to be repacked,
-		                                       ///  because `BufferRegion::rowPitch` or `offset` didn't match
-		                                       ///  `Caps::Limits::blitRowPitchAlign` or `blitOffsetAlign`.
-		uint32_t numDrawCallsPeak;             //!< Highest number of draw+compute calls requested in a single
-		                                       ///  frame so far (peak demand, before any were dropped). Useful
-		                                       ///  to tune `Init::Limits::numDrawCalls`.
-		uint32_t maxGpuLatency;                //!< GPU driver latency.
-		uint32_t gpuFrameNum;                  //!< Frame which generated gpuTimeBegin, gpuTimeEnd.
-		uint16_t numDynamicIndexBuffers;       //!< Number of used dynamic index buffers.
-		uint16_t numDynamicVertexBuffers;      //!< Number of used dynamic vertex buffers.
-		uint16_t numFrameBuffers;              //!< Number of used frame buffers.
-		uint16_t numIndexBuffers;              //!< Number of used index buffers.
-		uint16_t numOcclusionQueries;          //!< Number of used occlusion queries.
-		uint16_t numPrograms;                  //!< Number of used programs.
-		uint16_t numShaders;                   //!< Number of used shaders.
-		uint16_t numTextures;                  //!< Number of used textures.
-		uint16_t numUniforms;                  //!< Number of used uniforms.
-		uint16_t numVertexBuffers;             //!< Number of used vertex buffers.
-		uint16_t numVertexLayouts;             //!< Number of used vertex layouts.
-		int64_t textureMemoryUsed;             //!< Estimate of texture memory used.
-		int64_t rtMemoryUsed;                  //!< Estimate of render target memory used.
-		int32_t transientVbUsed;               //!< Amount of transient vertex buffer used.
-		int32_t transientIbUsed;               //!< Amount of transient index buffer used.
-		uint32_t numPrims[Topology::Count];    //!< Number of primitives rendered.
-		int64_t gpuMemoryMax;                  //!< Maximum available GPU memory for application.
-		int64_t gpuMemoryUsed;                 //!< Amount of GPU memory used by the application.
-		uint16_t width;                        //!< Backbuffer width in pixels.
-		uint16_t height;                       //!< Backbuffer height in pixels.
-		uint16_t textWidth;                    //!< Debug text width in characters.
-		uint16_t textHeight;                   //!< Debug text height in characters.
-		uint16_t numViewStats;                 //!< Number of view stats. View has one for each type of work
-		                                       ///  submitted to it. See: `bgfx::ViewStatsType`
-		ViewStats* viewStats;                  //!< Array of View stats.
-		uint8_t numEncoders;                   //!< Number of encoders used during frame.
-		EncoderStats* encoderStats;            //!< Array of encoder stats.
-		int64_t transientTextureMemoryUsed;    //!< The frame's transient textures' memory
-		                                       ///  (`bgfx::allocTransientTexture2D`, 3D, Cube), each its own:
-		                                       ///  the renderer's sizes where it aliases them
-		                                       ///  (`BGFX_CAPS_TEXTURE_ALIASING`), else an estimate.
-		int64_t transientTextureMemoryAliased; //!< The frame's transient textures' memory placed by their
-		                                       ///  lifetimes (their first use to their last, in the views'
-		                                       ///  order), sharing it where they don't overlap: the memory
-		                                       ///  the renderer needed where it aliases them, else an estimate.
-		int64_t memoryUsed[MemoryType::Count]; //!< GPU memory allocated, by type (`bgfx::MemoryType`): what the
-		                                       ///  renderer allocated where it reports it, else an estimate
-		                                       ///  (textures and render targets) or -INT64_MAX (not reported).
+		int64_t cpuTimeFrame;                           //!< CPU time between two `bgfx::frame` calls.
+		int64_t cpuTimeBegin;                           //!< Render thread CPU submit begin time.
+		int64_t cpuTimeEnd;                             //!< Render thread CPU submit end time.
+		int64_t cpuTimerFreq;                           //!< CPU timer frequency. Timestamps-per-second
+		int64_t gpuTimeBegin;                           //!< GPU frame begin time.
+		int64_t gpuTimeEnd;                             //!< GPU frame end time.
+		int64_t gpuTimerFreq;                           //!< GPU timer frequency.
+		int64_t waitRender;                             //!< Time spent waiting for render backend thread to finish issuing draw commands to underlying graphics API.
+		int64_t waitSubmit;                             //!< Time spent waiting for submit thread to advance to next frame.
+		int64_t latencySleep;                           //!< Time `bgfx::frame` slept in low latency mode.
+		int64_t latencyTotal;                           //!< Time from simulation start until GPU finished the frame.
+		int64_t latencySimulation;                      //!< Simulation, API thread time between `bgfx::frame` calls.
+		int64_t latencyRenderSubmit;                    //!< Render thread time issuing the frame to the graphics API.
+		int64_t latencyPresent;                         //!< Time spent in present.
+		int64_t latencyQueue;                           //!< Time between present and GPU starting the frame.
+		int64_t latencyGpu;                             //!< GPU time from start to end of the frame.
+		uint32_t numDraw;                               //!< Number of draw calls submitted.
+		uint32_t numCompute;                            //!< Number of compute calls submitted.
+		uint32_t numBlit;                               //!< Number of blit calls submitted.
+		uint32_t numBlitRepack;                         //!< Number of buffer to texture blit calls that had to be repacked,
+		                                                ///  because `BufferRegion::rowPitch` or `offset` didn't match
+		                                                ///  `Caps::Limits::blitRowPitchAlign` or `blitOffsetAlign`.
+		uint32_t numDrawCallsPeak;                      //!< Highest number of draw+compute calls requested in a single
+		                                                ///  frame so far (peak demand, before any were dropped). Useful
+		                                                ///  to tune `Init::Limits::numDrawCalls`.
+		uint32_t maxGpuLatency;                         //!< GPU driver latency.
+		uint32_t gpuFrameNum;                           //!< Frame which generated gpuTimeBegin, gpuTimeEnd.
+		uint16_t numDynamicIndexBuffers;                //!< Number of used dynamic index buffers.
+		uint16_t numDynamicVertexBuffers;               //!< Number of used dynamic vertex buffers.
+		uint16_t numFrameBuffers;                       //!< Number of used frame buffers.
+		uint16_t numIndexBuffers;                       //!< Number of used index buffers.
+		uint16_t numOcclusionQueries;                   //!< Number of used occlusion queries.
+		uint16_t numPrograms;                           //!< Number of used programs.
+		uint16_t numShaders;                            //!< Number of used shaders.
+		uint16_t numTextures;                           //!< Number of used textures.
+		uint16_t numUniforms;                           //!< Number of used uniforms.
+		uint16_t numVertexBuffers;                      //!< Number of used vertex buffers.
+		uint16_t numVertexLayouts;                      //!< Number of used vertex layouts.
+		int32_t transientVbUsed;                        //!< Amount of transient vertex buffer used.
+		int32_t transientIbUsed;                        //!< Amount of transient index buffer used.
+		uint32_t numPrims[Topology::Count];             //!< Number of primitives rendered.
+		uint16_t width;                                 //!< Backbuffer width in pixels.
+		uint16_t height;                                //!< Backbuffer height in pixels.
+		uint16_t textWidth;                             //!< Debug text width in characters.
+		uint16_t textHeight;                            //!< Debug text height in characters.
+		uint16_t numViewStats;                          //!< Number of view stats. View has one for each type of work
+		                                                ///  submitted to it. See: `bgfx::ViewStatsType`
+		ViewStats* viewStats;                           //!< Array of View stats.
+		uint8_t numEncoders;                            //!< Number of encoders used during frame.
+		EncoderStats* encoderStats;                     //!< Array of encoder stats.
+		int64_t transientTextureMemoryUsed;             //!< The frame's transient textures' memory
+		                                                ///  (`bgfx::allocTransientTexture2D`, 3D, Cube), each its own:
+		                                                ///  the renderer's sizes where it aliases them
+		                                                ///  (`BGFX_CAPS_TEXTURE_ALIASING`), else an estimate.
+		int64_t transientTextureMemoryAliased;          //!< The frame's transient textures' memory placed by their
+		                                                ///  lifetimes (their first use to their last, in the views'
+		                                                ///  order), sharing it where they don't overlap: the memory
+		                                                ///  the renderer needed where it aliases them, else an estimate.
+		int64_t gpuMemoryMax;                           //!< Maximum available GPU memory for application.
+		int64_t gpuMemoryUsed;                          //!< Amount of GPU memory used by the application.
+		int64_t gpuMemoryUsedByType[MemoryType::Count]; //!< GPU memory allocated, by type (`bgfx::MemoryType`): what the
+		                                                ///  renderer allocated where it reports it, else an estimate
+		                                                ///  (textures and render targets) or -INT64_MAX (not reported).
+		int64_t gpuMemoryReusable;                      //!< GPU memory allocated but used by no resource, kept for reuse:
+		                                                ///  free space in the renderer's memory pools and freed
+		                                                ///  allocations it caches. Part of `gpuMemoryUsed`; new resources
+		                                                ///  take it before the renderer allocates more. -INT64_MAX where
+		                                                ///  the renderer does not report it.
 	};
 
 	/// Vertex layout.
