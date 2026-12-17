@@ -1559,6 +1559,9 @@ pub const VideoCodec = enum(c_int) {
     /// AV1.
     AV1,
 
+    /// VP9.
+    VP9,
+
     Count
 };
 
@@ -1772,7 +1775,7 @@ pub const Caps = extern struct {
         limits: Limits,
         colorSpace: [5]bool,
         formats: [105]u32,
-        codecs: [3]u32,
+        codecs: [4]u32,
     };
 
     pub const InternalData = extern struct {
@@ -1984,6 +1987,7 @@ pub const Init = extern struct {
         gpuTimeBegin: i64,
         gpuTimeEnd: i64,
         gpuFrameNum: u32,
+        numCalls: u32,
     };
 
     pub const EncoderStats = extern struct {
@@ -2026,13 +2030,9 @@ pub const Init = extern struct {
         numUniforms: u16,
         numVertexBuffers: u16,
         numVertexLayouts: u16,
-        textureMemoryUsed: i64,
-        rtMemoryUsed: i64,
         transientVbUsed: i32,
         transientIbUsed: i32,
         numPrims: [5]u32,
-        gpuMemoryMax: i64,
-        gpuMemoryUsed: i64,
         width: u16,
         height: u16,
         textWidth: u16,
@@ -2043,7 +2043,10 @@ pub const Init = extern struct {
         encoderStats: [*c]EncoderStats,
         transientTextureMemoryUsed: i64,
         transientTextureMemoryAliased: i64,
-        memoryUsed: [7]i64,
+        gpuMemoryMax: i64,
+        gpuMemoryUsed: i64,
+        gpuMemoryUsedByType: [7]i64,
+        gpuMemoryReusable: i64,
     };
 
     pub const VertexLayout = extern struct {

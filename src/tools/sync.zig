@@ -58,7 +58,7 @@ const sync_list = SyncConfig{
                 "3rdparty/spirv-cross",
                 "3rdparty/spirv-headers",
                 "3rdparty/spirv-tools",
-                "3rdparty/h264",
+                "3rdparty/mini_video",
 
                 "bindings/zig",
 

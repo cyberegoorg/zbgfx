@@ -1,7 +1,7 @@
 .{
     .name = .zbgfx,
     .fingerprint = 0xc48ed871c4086e4a,
-    .version = "0.31.0",
+    .version = "0.32.0",
     .minimum_zig_version = "0.17.0",
     .paths = .{
         "includes",
@@ -14,8 +14,8 @@
 
     .dependencies = .{
         // .bx = .{
-        //     .url = "https://github.com/bkaradzic/bx/archive/9b0c873cd435f85b6708d10dab83adc648b87637.tar.gz",
-        //     .hash = "N-V-__8AAAz5bwBFHSvvyxjzkcfzRZINgNFgOzYDyiR5ITZB",
+        //     .url = "https://github.com/bkaradzic/bx/archive/48c6256c69b6e365357ff5d7c05dbafe91ad7b9a.tar.gz",
+        //     .hash = "N-V-__8AAIWbeQAJwEtyj25hIIkv5rUU2OtEDaRJQvoIA1f9",
         //     .lazy = true,
         // },
         // .bimg = .{
@@ -24,8 +24,8 @@
         //     .lazy = true,
         // },
         // .bgfx = .{
-        //     .url = "https://github.com/bkaradzic/bgfx/archive/a84e4ddbd280976537944d55f3d77d6bf17fc6ef.tar.gz",
-        //     .hash = "N-V-__8AAJLEpQ8gc9_nCXjJDrCeHQOZgvMi12ZSfywYkWFt",
+        //     .url = "https://github.com/bkaradzic/bgfx/archive/991098b5e9bd56d09c09c8d97ed144b098557d86.tar.gz",
+        //     .hash = "N-V-__8AAJnvrg-UHwl6mUTSz6DeArbsE3IYMJpCThNCAXNm",
         //     .lazy = true,
         // },
     },
